@@ -31,7 +31,9 @@ cd Fanfic-Assistant-Backend
 ./scripts/python-project.sh manage.py runserver 127.0.0.1:8000
 ```
 
-Windows 用 `.\scripts\bootstrap-windows.ps1` 和 `.\scripts\python-project.ps1`，参数相同。建议与前端仓库放在同一父目录下，方便对照。
+Windows 用 `.\scripts\bootstrap-windows.ps1` 和 `.\scripts\python-project.ps1`，参数相同。
+
+操作系统（2026-11-30 检查）：开发环境已经同时支持 macOS 和 Windows（上面两套脚本、`.gitattributes` 固定 LF）。要注意：Windows 的 `python-project.ps1` 没有设置 UTF-8 模式，有部分测试读写文件时没有显式写 `encoding`，在中文系统的默认编码下可能出错，建议在 Windows 上设置环境变量 `PYTHONUTF8=1`。`scripts/backup_postgres.sh` 和 `Dockerfile.backup` 在容器里运行，和本机系统无关。CI 只在 Linux 上跑。建议与前端仓库放在同一父目录下，方便对照。
 
 ### 本地配置 `.env`（需要自己重建，不在 git 里）
 
