@@ -2,6 +2,15 @@
 
 本文写给在新电脑上刚 `git clone` 本仓库的人和 agent，只说明怎么把环境跑起来、先读什么、哪些东西不在 git 里。启动与验证命令的权威说明是 [README.md](../README.md)，开发约束是 [AGENTS.md](../AGENTS.md)，跨系统的实现状态、待办和审计只在前端仓库的 `docs/` 中维护，本文不复制这些内容。
 
+## 按操作系统阅读（先看这里）
+
+先确认当前系统：Claude Code 环境信息里的 Platform 为 `darwin` 是 macOS，为 `win32` 是 Windows。也可以在终端里查：macOS 运行 `uname -s` 输出 `Darwin`；PowerShell 运行 `$env:OS` 输出 `Windows_NT`。
+
+| 系统 | 先读 | 跳过或替换 |
+|:---|:---|:---|
+| **macOS**（只支持 Apple Silicon） | 全文；第 2 节按“步骤（macOS）”做 | 无 |
+| **Windows**（只支持 64 位 x86） | 全文；第 2 节使用 `.ps1` 版本的脚本 | `./scripts/*.sh` 换成 `.\scripts\*.ps1`，参数相同。设置环境变量 `PYTHONUTF8=1`。`.env` 模板和数据库步骤两个平台一样 |
+
 ## 1. 仓库是什么
 
 - 本仓库是 Fanfic Assistant 的后端：Python 3.12 + Django 6 + Django REST Framework，提供认证、角色与关系数据、多 provider 生成、一致性评估、示例库切割与向量化以及运行日志。
