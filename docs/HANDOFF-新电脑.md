@@ -11,6 +11,8 @@
 | **macOS**（只支持 Apple Silicon） | 全文；第 2 节按“步骤（macOS）”做 | 无 |
 | **Windows**（只支持 64 位 x86） | 全文；第 2 节使用 `.ps1` 版本的脚本 | `./scripts/*.sh` 换成 `.\scripts\*.ps1`，参数相同。设置环境变量 `PYTHONUTF8=1`。`.env` 模板和数据库步骤两个平台一样 |
 
+**两个系统都要做：检查 git 提交邮箱。** 旧电脑的全局 `user.email` 是公司邮箱，换机前不少提交用的都是它（只有 job-matcher 和 douban 在仓库里单独设了 GitHub 的 noreply 邮箱，重新 clone 后这些本地设置也没了）。agent 在新电脑上第一次工作时，先运行 `git config --global user.email`：如果为空，或者还是公司邮箱，就提醒用户，并引导他们设成个人邮箱或 GitHub 的 noreply 邮箱（GitHub → Settings → Emails 页面有 `…@users.noreply.github.com` 地址，勾选 “Keep my email addresses private” 后推荐用它），设置命令是 `git config --global user.email "<用户给出的地址>"`。邮箱由用户提供，agent 不要自己猜，也不要用公司邮箱。
+
 ## 1. 仓库是什么
 
 - 本仓库是 Fanfic Assistant 的后端：Python 3.12 + Django 6 + Django REST Framework，提供认证、角色与关系数据、多 provider 生成、一致性评估、示例库切割与向量化以及运行日志。
