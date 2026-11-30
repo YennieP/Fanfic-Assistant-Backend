@@ -44,3 +44,7 @@ These rules apply to the whole backend repository.
 - Never point local Django commands or tests at the Railway production `DATABASE_URL`.
 - Keep migrations, deployment configuration, dependency/environment changes, and business behavior in separate commits or PRs when their risks are independent.
 - Production checks should be read-only unless the user explicitly authorizes a data-changing smoke test.
+
+## 换到新电脑（2026-11-30）
+
+在刚 clone 本仓库的电脑上开始工作前，先读 `docs/HANDOFF-新电脑.md`。它开头的「按操作系统阅读」写明了 macOS 和 Windows 上分别先读什么、跳过什么，并要求检查 `git config --global user.email`：为空或仍是公司邮箱时，提醒用户改成个人邮箱或 GitHub noreply 邮箱，邮箱由用户提供。发现本机缺少交接稿里列出的环境或配置时，主动用中文告诉用户，并带用户按步骤补齐；不要假设新电脑和旧电脑一样，持久的本机改动先征得用户同意。
