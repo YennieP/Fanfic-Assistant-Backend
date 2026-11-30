@@ -2,6 +2,15 @@
 
 本文写给在新电脑上刚 `git clone` 本仓库的人和 agent，只说明怎么把环境跑起来、先读什么、哪些东西不在 git 里。启动与验证命令的权威说明是 [README.md](../README.md)，开发约束是 [AGENTS.md](../AGENTS.md)，跨系统的实现状态、待办和审计只在前端仓库的 `docs/` 中维护，本文不复制这些内容。
 
+## 按操作系统阅读（先看这里）
+
+先确认当前系统：Claude Code 环境信息里的 Platform 为 `darwin` 是 macOS，为 `win32` 是 Windows。也可以在终端里查：macOS 运行 `uname -s` 输出 `Darwin`；PowerShell 运行 `$env:OS` 输出 `Windows_NT`。
+
+| 系统 | 先读 | 跳过或替换 |
+|:---|:---|:---|
+| **macOS**（只支持 Apple Silicon） | 全文；第 2 节按“步骤（macOS）”做 | 无 |
+| **Windows**（只支持 64 位 x86） | 全文；第 2 节使用 `.ps1` 版本的脚本 | `./scripts/*.sh` 换成 `.\scripts\*.ps1`，参数相同。设置环境变量 `PYTHONUTF8=1`。`.env` 模板和数据库步骤两个平台一样 |
+
 ## 1. 仓库是什么
 
 - 本仓库是 Fanfic Assistant 的后端：Python 3.12 + Django 6 + Django REST Framework，提供认证、角色与关系数据、多 provider 生成、一致性评估、示例库切割与向量化以及运行日志。
@@ -31,7 +40,9 @@ cd Fanfic-Assistant-Backend
 ./scripts/python-project.sh manage.py runserver 127.0.0.1:8000
 ```
 
-Windows 用 `.\scripts\bootstrap-windows.ps1` 和 `.\scripts\python-project.ps1`，参数相同。建议与前端仓库放在同一父目录下，方便对照。
+Windows 用 `.\scripts\bootstrap-windows.ps1` 和 `.\scripts\python-project.ps1`，参数相同。
+
+操作系统（2026-11-30 检查）：开发环境已经同时支持 macOS 和 Windows（上面两套脚本、`.gitattributes` 固定 LF）。要注意：Windows 的 `python-project.ps1` 没有设置 UTF-8 模式，有部分测试读写文件时没有显式写 `encoding`，在中文系统的默认编码下可能出错，建议在 Windows 上设置环境变量 `PYTHONUTF8=1`。`scripts/backup_postgres.sh` 和 `Dockerfile.backup` 在容器里运行，和本机系统无关。CI 只在 Linux 上跑。建议与前端仓库放在同一父目录下，方便对照。
 
 ### 本地配置 `.env`（需要自己重建，不在 git 里）
 
