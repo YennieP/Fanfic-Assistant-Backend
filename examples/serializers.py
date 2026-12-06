@@ -1,5 +1,38 @@
+from django.db.models.functions import Length, Substr
 from rest_framework import serializers
 from .models import Article, Fragment
+
+# 文章列表卡片上的摘要：正文压缩空白后的前若干字，超出时以省略号结尾
+ARTICLE_EXCERPT_LENGTH = 120
+# 列表查询只读正文开头这么多字，不把整篇正文读出来
+ARTICLE_EXCERPT_SOURCE_LENGTH = 512
+
+
+def with_article_excerpt_source(queryset):
+    """给文章查询加上摘要所需的正文开头和正文长度，并且不读整篇正文。"""
+    return queryset.annotate(
+        excerpt_source=Substr('content', 1, ARTICLE_EXCERPT_SOURCE_LENGTH),
+        content_length=Length('content'),
+    ).defer('content')
+
+
+def _collapse_whitespace(text):
+    return ' '.join(text.split())
+
+
+def build_article_excerpt(obj):
+    source = getattr(obj, 'excerpt_source', None)
+    length = getattr(obj, 'content_length', None)
+    if source is None or length is None:
+        text = _collapse_whitespace(obj.content or '')
+    else:
+        text = _collapse_whitespace(source)
+        if len(text) <= ARTICLE_EXCERPT_LENGTH and length > len(source):
+            # 开头有大段空白，读到的部分不够判断：只为这一篇补读全文
+            text = _collapse_whitespace(obj.content or '')
+    if len(text) <= ARTICLE_EXCERPT_LENGTH:
+        return text
+    return text[:ARTICLE_EXCERPT_LENGTH] + '…'
 
 
 class FragmentSerializer(serializers.ModelSerializer):
@@ -105,11 +138,12 @@ class ArticleListSerializer(serializers.ModelSerializer):
     character_name = serializers.CharField(source='character.name', read_only=True)
     fragment_count = serializers.SerializerMethodField()
     confirmed_count = serializers.SerializerMethodField()
+    excerpt = serializers.SerializerMethodField()
 
     class Meta:
         model = Article
         fields = [
-            'id', 'character', 'character_name', 'title',
+            'id', 'character', 'character_name', 'title', 'excerpt',
             'fragment_count', 'confirmed_count', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -119,6 +153,9 @@ class ArticleListSerializer(serializers.ModelSerializer):
 
     def get_confirmed_count(self, obj):
         return obj.fragments.filter(is_confirmed=True).count()
+
+    def get_excerpt(self, obj):
+        return build_article_excerpt(obj)
 
 
 class ArticleSerializer(serializers.ModelSerializer):
