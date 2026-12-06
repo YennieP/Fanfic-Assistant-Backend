@@ -135,3 +135,24 @@ def test_article_list_serializer_counts_without_annotations(user_factory):
     data = ArticleListSerializer(article).data
 
     assert (data['fragment_count'], data['confirmed_count'], data['story_count'], data['pending_count']) == (8, 4, 5, 2)
+
+
+@pytest.mark.django_db
+def test_article_list_counts_without_grouping_the_article_query(api_client, user_factory):
+    # 计数放进子查询：文章查询本身不分组，正文开头的切片不会按片段数重复计算
+    user = user_factory()
+    _mixed_article(user)
+    api_client.force_authenticate(user=user)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = api_client.get(ARTICLES_URL)
+
+    item = response.data[0]
+    assert (item['fragment_count'], item['confirmed_count'], item['story_count'], item['pending_count']) == (8, 4, 5, 2)
+    selects = [
+        q['sql'] for q in queries.captured_queries
+        if 'FROM "examples_article"' in q['sql'] and q['sql'].lstrip().upper().startswith('SELECT')
+    ]
+    assert selects
+    for sql in selects:
+        assert 'GROUP BY' not in sql.upper(), sql

@@ -127,3 +127,68 @@ def test_article_list_response_keeps_existing_fields(api_client, user_factory):
     assert item['fragment_count'] == 0
     assert item['confirmed_count'] == 0
     assert 'content' not in item
+
+
+def _article_selects(queries):
+    return [
+        q['sql'] for q in queries.captured_queries
+        if 'FROM "examples_article"' in q['sql'] and q['sql'].lstrip().upper().startswith('SELECT')
+    ]
+
+
+@pytest.mark.django_db
+def test_article_list_does_not_measure_full_content_length(api_client, user_factory):
+    # 取正文长度要把整篇正文读出来扫一遍；判断后面还有没有内容改用多读一个字的窗口
+    user = user_factory()
+    _create(user, '正文' * 5000)
+    api_client.force_authenticate(user=user)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = api_client.get(ARTICLES_URL)
+
+    assert response.status_code == 200
+    selects = _article_selects(queries)
+    assert selects
+    for sql in selects:
+        assert 'LENGTH(' not in sql.upper(), sql
+
+
+@pytest.mark.django_db
+def test_article_list_does_not_reread_content_when_the_window_covers_it(api_client, user_factory):
+    # 开头空白不少，但整篇都在读到的窗口里：不需要补读全文
+    user = user_factory()
+    _create(user, ' ' * 400 + '开头')
+    api_client.force_authenticate(user=user)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = api_client.get(ARTICLES_URL)
+
+    assert response.data[0]['excerpt'] == '开头'
+    assert len(_article_selects(queries)) == 1
+
+
+@pytest.mark.django_db
+def test_article_list_rereads_content_just_past_the_window(api_client, user_factory):
+    # 正文刚好比窗口多出一点：后面的字也要算进摘要
+    user = user_factory()
+    _create(user, ' ' * 512 + '后文')
+    api_client.force_authenticate(user=user)
+
+    response = api_client.get(ARTICLES_URL)
+
+    assert response.data[0]['excerpt'] == '后文'
+
+
+@pytest.mark.django_db
+def test_article_list_excerpt_is_empty_when_article_is_deleted_before_reread(user_factory):
+    # 列表查询之后、补读全文之前文章被删：这一篇给空摘要，整页不报错
+    from examples.serializers import with_article_list_annotations
+
+    user = user_factory()
+    article = _create(user, ' ' * 3000 + '开头')
+    articles = list(with_article_list_annotations(Article.objects.filter(owner=user)))
+    Article.objects.filter(pk=article.pk).delete()
+
+    data = ArticleListSerializer(articles, many=True).data
+
+    assert data[0]['excerpt'] == ''
