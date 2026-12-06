@@ -21,7 +21,7 @@ from .serializers import (
     MergeFragmentsSerializer,
     ResolveConflictSerializer,
     ResolveConflictsSerializer,
-    with_article_excerpt_source,
+    with_article_list_annotations,
 )
 from .embedding import get_embedding, tags_to_text
 from .llm_pipeline import segment_article, infer_tags
@@ -230,7 +230,7 @@ class ArticleListView(APIView):
 
     def get(self, request):
         character_id = request.query_params.get('character_id')
-        qs = with_article_excerpt_source(
+        qs = with_article_list_annotations(
             Article.objects.filter(owner=request.user).select_related('character')
         )
         if character_id:

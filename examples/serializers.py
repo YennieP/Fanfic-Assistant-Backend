@@ -1,3 +1,4 @@
+from django.db.models import Count, Q
 from django.db.models.functions import Length, Substr
 from rest_framework import serializers
 from .models import Article, Fragment
@@ -8,11 +9,21 @@ ARTICLE_EXCERPT_LENGTH = 120
 ARTICLE_EXCERPT_SOURCE_LENGTH = 512
 
 
-def with_article_excerpt_source(queryset):
-    """给文章查询加上摘要所需的正文开头和正文长度，并且不读整篇正文。"""
+def with_article_list_annotations(queryset):
+    """
+    给文章列表查询加上摘要所需的正文开头和正文长度（不读整篇正文），
+    以及各项片段计数（一次查询算出，不再每篇文章单独计数）。
+    """
     return queryset.annotate(
         excerpt_source=Substr('content', 1, ARTICLE_EXCERPT_SOURCE_LENGTH),
         content_length=Length('content'),
+        fragment_total=Count('fragments'),
+        confirmed_total=Count('fragments', filter=Q(fragments__is_confirmed=True)),
+        story_total=Count('fragments', filter=Q(fragments__fragment_type='story')),
+        pending_total=Count(
+            'fragments',
+            filter=Q(fragments__fragment_type='story', fragments__is_confirmed=False),
+        ),
     ).defer('content')
 
 
@@ -138,21 +149,39 @@ class ArticleListSerializer(serializers.ModelSerializer):
     character_name = serializers.CharField(source='character.name', read_only=True)
     fragment_count = serializers.SerializerMethodField()
     confirmed_count = serializers.SerializerMethodField()
+    # 只算正文片段（跳过的段不入库）：与文章页“待入库”的口径一致
+    story_count = serializers.SerializerMethodField()
+    pending_count = serializers.SerializerMethodField()
     excerpt = serializers.SerializerMethodField()
 
     class Meta:
         model = Article
         fields = [
             'id', 'character', 'character_name', 'title', 'excerpt',
-            'fragment_count', 'confirmed_count', 'created_at', 'updated_at',
+            'fragment_count', 'confirmed_count', 'story_count', 'pending_count',
+            'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    @staticmethod
+    def _annotated(obj, name, fallback):
+        value = getattr(obj, name, None)
+        return fallback() if value is None else value
+
     def get_fragment_count(self, obj):
-        return obj.fragments.count()
+        return self._annotated(obj, 'fragment_total', lambda: obj.fragments.count())
 
     def get_confirmed_count(self, obj):
-        return obj.fragments.filter(is_confirmed=True).count()
+        return self._annotated(obj, 'confirmed_total', lambda: obj.fragments.filter(is_confirmed=True).count())
+
+    def get_story_count(self, obj):
+        return self._annotated(obj, 'story_total', lambda: obj.fragments.filter(fragment_type='story').count())
+
+    def get_pending_count(self, obj):
+        return self._annotated(
+            obj, 'pending_total',
+            lambda: obj.fragments.filter(fragment_type='story', is_confirmed=False).count(),
+        )
 
     def get_excerpt(self, obj):
         return build_article_excerpt(obj)
