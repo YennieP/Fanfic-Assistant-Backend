@@ -108,12 +108,12 @@ fi
 filename="fanfic-postgres-${timestamp}-${random_suffix}.dump.age"
 logged_filename="fanfic-postgres-${timestamp}-<random>.dump.age"
 
+# 不传 --file：pg_dump 只在省略它时写 stdout；`--file=-` 会被当成当前目录下名为 "-" 的文件。
 pg_dump \
   --format=custom \
   --compress=zstd:6 \
   --no-owner \
   --no-privileges \
-  --file=- \
   | age \
       --recipient "$BACKUP_AGE_RECIPIENT" \
       --output "$cipher_path"
