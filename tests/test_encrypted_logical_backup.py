@@ -79,6 +79,8 @@ case "${FAKE_PG_DUMP_OUTPUT:-archive}" in
   text) printf '%s' 'not-an-archive raw-private-dump' ;;
   # 大量非归档输出：守卫提前退出后，pg_dump 一侧会因 SIGPIPE 结束。
   large-text) head -c 1048576 /dev/zero | tr '\000' 'x' ;;
+  # 大于管道缓冲的合法归档：下游提前退出时，上游会收到 SIGPIPE。
+  large-archive) printf 'PGDMP'; head -c 1048576 /dev/zero | tr '\000' 'x' ;;
   *) exit 64 ;;
 esac
 exit "${FAKE_PG_DUMP_EXIT:-0}"
@@ -101,6 +103,10 @@ while [ "$#" -gt 0 ]; do
     *) exit 64 ;;
   esac
 done
+# 真实 age 在收件人无效等情况下不读输入就退出。
+if [ -n "${FAKE_AGE_EARLY_EXIT:-}" ]; then
+  exit "$FAKE_AGE_EARLY_EXIT"
+fi
 cat > "$CAPTURE_DIR/age.plaintext"
 if [ "${FAKE_AGE_EXIT:-0}" -ne 0 ]; then
   exit "$FAKE_AGE_EXIT"
@@ -374,6 +380,22 @@ def test_age_failure_keeps_its_own_status_and_never_uploads(tmp_path):
     )
 
     assert result.returncode == 3
+    assert "not a custom-format archive" not in result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_age_exiting_before_reading_input_keeps_its_own_status(tmp_path):
+    # age 提前退出时，上游的归档检查与 pg_dump 都会因 SIGPIPE 结束；失败应归到 age，
+    # 不能被改报为“不是归档”。
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_PG_DUMP_OUTPUT": "large-archive", "FAKE_AGE_EARLY_EXIT": "4"},
+    )
+
+    assert result.returncode == 4
     assert "not a custom-format archive" not in result.stderr
     assert not list(capture_dir.glob("aws.*.args"))
     assert "backup_completed" not in result.stdout

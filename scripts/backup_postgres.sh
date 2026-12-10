@@ -110,11 +110,14 @@ logged_filename="fanfic-postgres-${timestamp}-<random>.dump.age"
 
 # pg_dump 退出码为 0 也可能没有写出归档（例如输出去了别处、stdout 为空），
 # 这时加密、上传与日志都会照常“成功”。custom 格式归档以 "PGDMP" 开头：
-# 逐字节读出前 5 个字节核对，再把它们和其余字节原样交给 age；不符时静默以 65 退出，
-# 由管道结束后的状态判断决定报告什么。
+# 逐字节读出前 5 个字节核对，再把它们和其余字节原样交给 age。不符时静默退出，
+# 空输入用 66、非归档内容用 65，由管道结束后的状态判断决定报告什么。
 require_custom_archive() {
   local magic
   magic="$(dd bs=1 count=5 2>/dev/null)" || magic=''
+  if [[ -z "$magic" ]]; then
+    exit 66
+  fi
   if [[ "$magic" != "PGDMP" ]]; then
     exit 65
   fi
@@ -139,18 +142,28 @@ dump_status="${pipeline_status[0]}"
 archive_status="${pipeline_status[1]}"
 age_status="${pipeline_status[2]}"
 
-# 真实 pg_dump 的 custom 归档在关闭前不写任何字节，连库、认证、锁超时等失败时 stdout 为空，
-# 归档检查必然不通过；这时报告 pg_dump 自己的退出码与报错，不改报为 65。
-# 只有检查提前退出导致 pg_dump 收到 SIGPIPE（141）时，才算 pg_dump 自身没有失败。
-if (( dump_status != 0 && !(archive_status != 0 && dump_status == 141) )); then
-  exit "$dump_status"
+# 按失败源头报告，不让下游提前退出引起的 SIGPIPE 或上游的空输出把原因归错：
+# 1. age 失败：上游的 141 都由它引起，报告 age 自己的退出码。
+# 2. 读到了非归档内容：pg_dump 一侧此时的 141 或写错误都由检查提前退出引起，报告 65。
+# 3. pg_dump 失败：真实 custom 归档在关闭前不写任何字节，连库、认证、锁超时等失败时
+#    输出为空，报告 pg_dump 自己的退出码与报错。
+# 4. pg_dump 成功但输出为空：报告 65。
+if (( age_status != 0 )); then
+  exit "$age_status"
 fi
-if (( archive_status != 0 )); then
+if (( archive_status == 65 )); then
   printf 'pg_dump output is not a custom-format archive.\n' >&2
   exit 65
 fi
-if (( age_status != 0 )); then
-  exit "$age_status"
+if (( dump_status != 0 )); then
+  exit "$dump_status"
+fi
+if (( archive_status == 66 )); then
+  printf 'pg_dump output is not a custom-format archive.\n' >&2
+  exit 65
+fi
+if (( archive_status != 0 )); then
+  exit "$archive_status"
 fi
 
 cipher_bytes="$(wc -c < "$cipher_path" | tr -d '[:space:]')"
