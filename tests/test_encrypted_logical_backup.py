@@ -61,6 +61,15 @@ esac
     _write_executable(
         bin_dir / "pg_dump",
         """#!/bin/sh
+# 真实 pg_dump 只有在省略 --file/-f 时才写 stdout，其余取值（包括 "-"）都当文件名打开。
+for arg in "$@"; do
+  case "$arg" in
+    -f|-f*|--file|--file=*)
+      printf 'pg_dump: error: could not open output file: refusing --file in stdout mode\n' >&2
+      exit 1
+      ;;
+  esac
+done
 printf '%s\n' "$@" > "$CAPTURE_DIR/pg_dump.args"
 printf '%s\n' "$PGHOST|$PGPORT|$PGDATABASE|$PGUSER" > "$CAPTURE_DIR/pg_dump.connection"
 printf '%s' 'raw-private-dump'
@@ -181,7 +190,6 @@ def test_daily_backup_streams_pg_dump_into_age_and_uploads_only_ciphertext(tmp_p
         "--compress=zstd:6",
         "--no-owner",
         "--no-privileges",
-        "--file=-",
     ]
     assert (capture_dir / "pg_dump.connection").read_text(encoding="utf-8").strip() == (
         "postgres.railway.internal|5432|railway|backup_reader"
