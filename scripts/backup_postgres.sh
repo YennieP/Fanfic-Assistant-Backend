@@ -100,7 +100,7 @@ weekday="$(date -u +%u)"
 month_day="$(date -u +%d)"
 # 只写 Key 在 B2 上仍能“隐藏”名字已知的对象，生命周期规则随后会永久删除被隐藏的版本。
 # 只靠日期与秒级时间的名字可以猜中，所以每次运行加 128 位随机后缀；它不进日志。
-random_suffix="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+random_suffix="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || random_suffix=''
 if [[ ! "$random_suffix" =~ ^[0-9a-f]{32}$ ]]; then
   printf 'Could not generate a random object name suffix.\n' >&2
   exit 70

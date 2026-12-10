@@ -268,6 +268,23 @@ def test_object_names_carry_a_fresh_random_suffix_per_run(tmp_path):
 
 
 @requires_posix_shell
+def test_random_suffix_failure_stops_before_dump_with_status_70(tmp_path):
+    failing_bin = tmp_path / "failing-bin"
+    failing_bin.mkdir()
+    _write_executable(failing_bin / "od", "#!/bin/sh\nexit 1\n")
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"PATH": f"{failing_bin}:{tmp_path / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin"},
+    )
+
+    assert result.returncode == 70
+    assert "Could not generate a random object name suffix." in result.stderr
+    assert not (capture_dir / "pg_dump.args").exists()
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
 def test_logs_never_reveal_the_random_part_of_object_names(tmp_path):
     # 日志能被 Railway 上的任何人读到；完整对象名一旦进日志，随机后缀就失去作用。
     result, capture_dir, _temp_dir, _env = _run_backup(tmp_path)
