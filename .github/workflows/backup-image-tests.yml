@@ -46,4 +46,6 @@ jobs:
             age --version
             aws --version
             bash -n /usr/local/bin/backup-postgres
+            suffix="$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
+            [[ "$suffix" =~ ^[0-9a-f]{32}$ ]]
           '

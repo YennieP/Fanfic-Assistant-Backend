@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -120,6 +121,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "${FAKE_AWS_FAIL_ON_CALL:-0}" -eq "$count" ]; then
+  printf 'An error occurred (AccessDenied) for %s\n' "$(sed -n '/^--key$/{n;p;}' "$CAPTURE_DIR/aws.$count.args")" >&2
   exit 70
 fi
 cp "$body" "$CAPTURE_DIR/upload.$count"
@@ -192,9 +194,10 @@ def test_daily_backup_streams_pg_dump_into_age_and_uploads_only_ciphertext(tmp_p
     aws_args = _captured_arguments(capture_dir / "aws.1.args")
     assert aws_args[:2] == ["s3api", "put-object"]
     assert aws_args[aws_args.index("--bucket") + 1] == "fanfic-backups-test"
-    assert aws_args[aws_args.index("--key") + 1] == (
-        "fanfic-production/daily/2026/10/26/"
-        "fanfic-postgres-20261026T200000Z.dump.age"
+    assert re.fullmatch(
+        r"fanfic-production/daily/2026/10/26/"
+        r"fanfic-postgres-20261026T200000Z-[0-9a-f]{32}\.dump\.age",
+        aws_args[aws_args.index("--key") + 1],
     )
     assert "--checksum-algorithm" in aws_args
     assert aws_args[aws_args.index("--checksum-algorithm") + 1] == "SHA256"
@@ -231,11 +234,71 @@ def test_sunday_month_start_also_writes_weekly_and_monthly_copies(tmp_path):
     for index in (1, 2, 3):
         args = _captured_arguments(capture_dir / f"aws.{index}.args")
         keys.append(args[args.index("--key") + 1])
-    assert keys == [
-        "fanfic-production/daily/2023/01/01/fanfic-postgres-20230101T090000Z.dump.age",
-        "fanfic-production/weekly/2022/week-52/fanfic-postgres-20230101T090000Z.dump.age",
-        "fanfic-production/monthly/2023/01/fanfic-postgres-20230101T090000Z.dump.age",
+    filenames = {key.rsplit("/", 1)[1] for key in keys}
+    assert len(filenames) == 1, "the three copies share one unguessable filename"
+    (filename,) = filenames
+    assert re.fullmatch(r"fanfic-postgres-20230101T090000Z-[0-9a-f]{32}\.dump\.age", filename)
+    assert [key.rsplit("/", 1)[0] for key in keys] == [
+        "fanfic-production/daily/2023/01/01",
+        "fanfic-production/weekly/2022/week-52",
+        "fanfic-production/monthly/2023/01",
     ]
+
+
+def _uploaded_key(capture_dir: Path, index: int = 1) -> str:
+    args = _captured_arguments(capture_dir / f"aws.{index}.args")
+    return args[args.index("--key") + 1]
+
+
+@requires_posix_shell
+def test_object_names_carry_a_fresh_random_suffix_per_run(tmp_path):
+    # 只写 Key 在 B2 上仍能“隐藏”已知名字的对象，生命周期随后会永久删除被隐藏的版本；
+    # 名字里只有日期与秒级时间时可以猜中，所以每次运行都要换一个 128 位随机后缀。
+    first_path, second_path = tmp_path / "first", tmp_path / "second"
+    first_path.mkdir()
+    second_path.mkdir()
+    first, first_capture, _t1, _e1 = _run_backup(first_path)
+    second, second_capture, _t2, _e2 = _run_backup(second_path)
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    first_key, second_key = _uploaded_key(first_capture), _uploaded_key(second_capture)
+    assert first_key != second_key
+    assert first_key.rsplit("-", 1)[0] == second_key.rsplit("-", 1)[0]
+
+
+@requires_posix_shell
+def test_random_suffix_failure_stops_before_dump_with_status_70(tmp_path):
+    failing_bin = tmp_path / "failing-bin"
+    failing_bin.mkdir()
+    _write_executable(failing_bin / "od", "#!/bin/sh\nexit 1\n")
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"PATH": f"{failing_bin}:{tmp_path / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin"},
+    )
+
+    assert result.returncode == 70
+    assert "Could not generate a random object name suffix." in result.stderr
+    assert not (capture_dir / "pg_dump.args").exists()
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_logs_never_reveal_the_random_part_of_object_names(tmp_path):
+    # 日志能被 Railway 上的任何人读到；完整对象名一旦进日志，随机后缀就失去作用。
+    result, capture_dir, _temp_dir, _env = _run_backup(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    key = _uploaded_key(capture_dir)
+    suffix = re.search(r"-([0-9a-f]{32})\.dump\.age$", key).group(1)
+    combined_output = result.stdout + result.stderr
+    assert suffix not in combined_output
+    assert suffix[:8] not in combined_output
+    assert (
+        "key=fanfic-production/daily/2026/10/26/"
+        "fanfic-postgres-20261026T200000Z-<random>.dump.age"
+    ) in result.stdout
 
 
 @requires_posix_shell
@@ -293,6 +356,21 @@ def test_upload_failure_is_not_reported_as_success_and_cleans_ciphertext(tmp_pat
     assert result.returncode != 0
     assert "backup_completed" not in result.stdout
     assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_upload_error_output_masks_the_random_part_of_object_names(tmp_path):
+    result, capture_dir, _temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_AWS_FAIL_ON_CALL": "1"},
+    )
+
+    assert result.returncode != 0
+    key = _uploaded_key(capture_dir)
+    suffix = re.search(r"-([0-9a-f]{32})\.dump\.age$", key).group(1)
+    assert suffix not in result.stdout + result.stderr
+    assert "AccessDenied" in result.stderr
+    assert "<random>" in result.stderr
 
 
 def test_backup_reader_sql_is_read_only_and_loads_password_from_environment():

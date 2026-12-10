@@ -155,7 +155,9 @@ cron service 只配置以下变量，值不得写入仓库、日志或 PR：
 
 对象存储写入身份只允许目标 bucket 的指定 `daily` / `weekly` / `monthly` prefix 执行 `PutObject`，不授予 `GetObject`、`ListBucket` 或任何 delete 权限。AWS 最小权限示例见 [ops/backup/aws-writer-policy.example.json](./ops/backup/aws-writer-policy.example.json)。bucket owner 负责开启 versioning，并通过 [ops/backup/aws-lifecycle.example.json](./ops/backup/aws-lifecycle.example.json) 分别执行 14 天 daily、56 天 weekly、183 天 monthly 保留；日常 cron 凭据不能修改 lifecycle 或清理对象。若使用不同 prefix，应用模板前必须同步修改三条 resource/filter，不能直接保留示例占位符。
 
-部署时应创建独立 Railway service，设置 `RAILWAY_DOCKERFILE_PATH=Dockerfile.backup`、每日 UTC cron schedule 和 `restartPolicyType=NEVER`。首次手动 trigger 只验证安全日志中的 object key、密文字节数、密文 SHA-256 与成功状态；不能下载或解密 production 备份。真实恢复只能在另行授权的隔离环境中使用 Railway 外的私钥执行。
+当前使用 Backblaze B2：B2 的写入能力（`writeFiles`）无法与“隐藏文件”分开，只写 Key 仍能隐藏名字已知的对象，而生命周期规则会在隐藏后永久删除它。因此对象名为 `fanfic-postgres-<UTC 时间戳>-<32 位十六进制随机后缀>.dump.age`（每次运行重新生成，同次的 daily / weekly / monthly 三份同名），随机后缀不写进任何日志：`backup_uploaded` 行与 aws 的错误输出里都显示为 `<random>`；后缀无法生成时在 `pg_dump` 之前以 70 退出。B2 的 Application Key 须用 b2 命令行创建为只含 `writeFiles`、限定 bucket 与 prefix；控制台的 “Write Only” 类型会附带 `deleteFiles` 与修改生命周期等权限，不能使用。
+
+部署时应创建独立 Railway service，设置 `RAILWAY_DOCKERFILE_PATH=Dockerfile.backup`、每日 UTC cron schedule 和 `restartPolicyType=NEVER`。首次手动 trigger 只验证安全日志中的 object key（随机后缀已遮掩，在对象存储控制台按日期目录与时间戳找到对象）、密文字节数、密文 SHA-256 与成功状态；不能下载或解密 production 备份。真实恢复只能在另行授权的隔离环境中使用 Railway 外的私钥执行。
 
 任何部署相关改动都必须独立审核以下内容：
 
