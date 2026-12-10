@@ -72,7 +72,17 @@ for arg in "$@"; do
 done
 printf '%s\n' "$@" > "$CAPTURE_DIR/pg_dump.args"
 printf '%s\n' "$PGHOST|$PGPORT|$PGDATABASE|$PGUSER" > "$CAPTURE_DIR/pg_dump.connection"
-printf '%s' 'raw-private-dump'
+case "${FAKE_PG_DUMP_OUTPUT:-archive}" in
+  # custom 格式归档以 "PGDMP" 开头；后面带上控制字符和换行，确认整段字节原样进入 age。
+  archive) printf 'PGDMP\001\016\nraw-private-dump' ;;
+  empty) ;;
+  text) printf '%s' 'not-an-archive raw-private-dump' ;;
+  # 大量非归档输出：守卫提前退出后，pg_dump 一侧会因 SIGPIPE 结束。
+  large-text) head -c 1048576 /dev/zero | tr '\000' 'x' ;;
+  # 大于管道缓冲的合法归档：下游提前退出时，上游会收到 SIGPIPE。
+  large-archive) printf 'PGDMP'; head -c 1048576 /dev/zero | tr '\000' 'x' ;;
+  *) exit 64 ;;
+esac
 exit "${FAKE_PG_DUMP_EXIT:-0}"
 """,
     )
@@ -93,7 +103,11 @@ while [ "$#" -gt 0 ]; do
     *) exit 64 ;;
   esac
 done
-cat >/dev/null
+# 真实 age 在收件人无效等情况下不读输入就退出。
+if [ -n "${FAKE_AGE_EARLY_EXIT:-}" ]; then
+  exit "$FAKE_AGE_EARLY_EXIT"
+fi
+cat > "$CAPTURE_DIR/age.plaintext"
 if [ "${FAKE_AGE_EXIT:-0}" -ne 0 ]; then
   exit "$FAKE_AGE_EXIT"
 fi
@@ -197,6 +211,7 @@ def test_daily_backup_streams_pg_dump_into_age_and_uploads_only_ciphertext(tmp_p
     assert (capture_dir / "age.recipient").read_text(encoding="utf-8").strip() == env[
         "BACKUP_AGE_RECIPIENT"
     ]
+    assert (capture_dir / "age.plaintext").read_bytes() == b"PGDMP\x01\x0e\nraw-private-dump"
     assert (capture_dir / "upload.1").read_bytes() == b"age-ciphertext-only"
 
     aws_args = _captured_arguments(capture_dir / "aws.1.args")
@@ -316,10 +331,75 @@ def test_pg_dump_failure_never_uploads_and_cleans_temporary_ciphertext(tmp_path)
         {"FAKE_PG_DUMP_EXIT": "9"},
     )
 
-    assert result.returncode != 0
+    assert result.returncode == 9
     assert not list(capture_dir.glob("aws.*.args"))
     assert not list(temp_dir.iterdir())
     assert "backup_completed" not in result.stdout
+
+
+@requires_posix_shell
+@pytest.mark.parametrize("dump_output", ["empty", "text", "large-text"])
+def test_dump_that_is_not_a_custom_archive_is_never_uploaded(tmp_path, dump_output):
+    # pg_dump 退出码为 0 但输出不是归档（例如写到了别处、stdout 为空）时，
+    # 加密后的密文大小与 sha256 照样前后一致，W5 的核对发现不了，所以必须在上传前拦下。
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_PG_DUMP_OUTPUT": dump_output},
+    )
+
+    assert result.returncode == 65
+    assert (capture_dir / "pg_dump.args").exists()
+    assert "pg_dump output is not a custom-format archive." in result.stderr
+    assert "raw-private-dump" not in result.stdout + result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_pg_dump_failure_with_empty_output_keeps_its_own_status_and_message(tmp_path):
+    # 真实 pg_dump 的 custom 归档在关闭前不写任何字节，所以连库、认证、锁超时等失败时 stdout 为空。
+    # 这时应报告 pg_dump 自己的退出码，不能被归档检查改报为 65，也不应多出“不是归档”的文案。
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_PG_DUMP_OUTPUT": "empty", "FAKE_PG_DUMP_EXIT": "1"},
+    )
+
+    assert result.returncode == 1
+    assert "not a custom-format archive" not in result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_age_failure_keeps_its_own_status_and_never_uploads(tmp_path):
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_AGE_EXIT": "3"},
+    )
+
+    assert result.returncode == 3
+    assert "not a custom-format archive" not in result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
+def test_age_exiting_before_reading_input_keeps_its_own_status(tmp_path):
+    # age 提前退出时，上游的归档检查与 pg_dump 都会因 SIGPIPE 结束；失败应归到 age，
+    # 不能被改报为“不是归档”。
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_PG_DUMP_OUTPUT": "large-archive", "FAKE_AGE_EARLY_EXIT": "4"},
+    )
+
+    assert result.returncode == 4
+    assert "not a custom-format archive" not in result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
 
 
 @requires_posix_shell
@@ -356,12 +436,14 @@ def test_public_database_host_or_non_backup_role_is_rejected(tmp_path):
 
 @requires_posix_shell
 def test_upload_failure_is_not_reported_as_success_and_cleans_ciphertext(tmp_path):
-    result, _capture_dir, temp_dir, _env = _run_backup(
+    result, capture_dir, temp_dir, _env = _run_backup(
         tmp_path,
         {"FAKE_AWS_FAIL_ON_CALL": "1"},
     )
 
     assert result.returncode != 0
+    # 确认确实走到了上传这一步，而不是更早失败。
+    assert (capture_dir / "aws.1.args").exists()
     assert "backup_completed" not in result.stdout
     assert not list(temp_dir.iterdir())
 

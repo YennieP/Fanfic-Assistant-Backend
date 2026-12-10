@@ -140,7 +140,7 @@ Railway 服务级 Custom Start Command 已移除，生产当前读取 [Procfile]
 
 ### 加密逻辑备份任务
 
-独立的 [Dockerfile.backup](./Dockerfile.backup) 用于 Railway cron service，不替代 web service 的 Railpack / Procfile 部署。容器固定使用 PostgreSQL 18 client，将 `pg_dump --format=custom` 的 stdout 直接送入 age X25519 公钥加密；临时目录只出现密文，上传后清除。每天写入 `daily`，UTC 周日额外写入 `weekly`，UTC 每月 1 日额外写入 `monthly`。任何 dump、加密或上传步骤失败都会以非零状态退出，不把部分执行报告为成功。
+独立的 [Dockerfile.backup](./Dockerfile.backup) 用于 Railway cron service，不替代 web service 的 Railpack / Procfile 部署。容器固定使用 PostgreSQL 18 client，将 `pg_dump --format=custom` 的 stdout 直接送入 age X25519 公钥加密；临时目录只出现密文，上传后清除。每天写入 `daily`，UTC 周日额外写入 `weekly`，UTC 每月 1 日额外写入 `monthly`。任何 dump、加密或上传步骤失败都会以非零状态退出，不把部分执行报告为成功；pg_dump 即使退出码为 0，只要输出不是以 `PGDMP` 开头的 custom 归档（包括空输出），也会在上传前以 65 退出；pg_dump 自身失败（如连库、认证失败，此时输出为空）时保留它自己的退出码与报错。
 
 数据库角色通过 [scripts/db_001_backup_reader.sql](./scripts/db_001_backup_reader.sql) 单独创建或轮换。脚本从执行进程的 `BACKUP_READER_PASSWORD` 读取密码，不包含固定凭据；角色固定为 `backup_reader`，继承 PostgreSQL `pg_read_all_data`，但保持 `NOSUPERUSER`、`NOCREATEDB`、`NOCREATEROLE`、`NOREPLICATION`、`NOBYPASSRLS`，并默认使用只读事务。production 执行必须通过 Railway 私网进入 Postgres，不能为备份重开 public TCP proxy。
 
