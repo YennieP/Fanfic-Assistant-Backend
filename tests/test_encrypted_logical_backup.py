@@ -72,7 +72,13 @@ for arg in "$@"; do
 done
 printf '%s\n' "$@" > "$CAPTURE_DIR/pg_dump.args"
 printf '%s\n' "$PGHOST|$PGPORT|$PGDATABASE|$PGUSER" > "$CAPTURE_DIR/pg_dump.connection"
-printf '%s' 'raw-private-dump'
+case "${FAKE_PG_DUMP_OUTPUT:-archive}" in
+  # custom 格式归档以 "PGDMP" 开头；后面带上控制字符和换行，确认整段字节原样进入 age。
+  archive) printf 'PGDMP\001\016\nraw-private-dump' ;;
+  empty) ;;
+  text) printf '%s' 'not-an-archive raw-private-dump' ;;
+  *) exit 64 ;;
+esac
 exit "${FAKE_PG_DUMP_EXIT:-0}"
 """,
     )
@@ -93,7 +99,7 @@ while [ "$#" -gt 0 ]; do
     *) exit 64 ;;
   esac
 done
-cat >/dev/null
+cat > "$CAPTURE_DIR/age.plaintext"
 if [ "${FAKE_AGE_EXIT:-0}" -ne 0 ]; then
   exit "$FAKE_AGE_EXIT"
 fi
@@ -197,6 +203,7 @@ def test_daily_backup_streams_pg_dump_into_age_and_uploads_only_ciphertext(tmp_p
     assert (capture_dir / "age.recipient").read_text(encoding="utf-8").strip() == env[
         "BACKUP_AGE_RECIPIENT"
     ]
+    assert (capture_dir / "age.plaintext").read_bytes() == b"PGDMP\x01\x0e\nraw-private-dump"
     assert (capture_dir / "upload.1").read_bytes() == b"age-ciphertext-only"
 
     aws_args = _captured_arguments(capture_dir / "aws.1.args")
@@ -323,6 +330,25 @@ def test_pg_dump_failure_never_uploads_and_cleans_temporary_ciphertext(tmp_path)
 
 
 @requires_posix_shell
+@pytest.mark.parametrize("dump_output", ["empty", "text"])
+def test_dump_that_is_not_a_custom_archive_is_never_uploaded(tmp_path, dump_output):
+    # pg_dump 退出码为 0 但输出不是归档（例如写到了别处、stdout 为空）时，
+    # 加密后的密文大小与 sha256 照样前后一致，W5 的核对发现不了，所以必须在上传前拦下。
+    result, capture_dir, temp_dir, _env = _run_backup(
+        tmp_path,
+        {"FAKE_PG_DUMP_OUTPUT": dump_output},
+    )
+
+    assert result.returncode != 0
+    assert (capture_dir / "pg_dump.args").exists()
+    assert "pg_dump output is not a custom-format archive." in result.stderr
+    assert "raw-private-dump" not in result.stdout + result.stderr
+    assert not list(capture_dir.glob("aws.*.args"))
+    assert "backup_completed" not in result.stdout
+    assert not list(temp_dir.iterdir())
+
+
+@requires_posix_shell
 def test_missing_or_invalid_configuration_fails_before_dump(tmp_path):
     result, capture_dir, _temp_dir, env = _run_backup(
         tmp_path,
@@ -356,12 +382,14 @@ def test_public_database_host_or_non_backup_role_is_rejected(tmp_path):
 
 @requires_posix_shell
 def test_upload_failure_is_not_reported_as_success_and_cleans_ciphertext(tmp_path):
-    result, _capture_dir, temp_dir, _env = _run_backup(
+    result, capture_dir, temp_dir, _env = _run_backup(
         tmp_path,
         {"FAKE_AWS_FAIL_ON_CALL": "1"},
     )
 
     assert result.returncode != 0
+    # 确认确实走到了上传这一步，而不是更早失败。
+    assert (capture_dir / "aws.1.args").exists()
     assert "backup_completed" not in result.stdout
     assert not list(temp_dir.iterdir())
 

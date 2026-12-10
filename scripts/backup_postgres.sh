@@ -68,7 +68,7 @@ if [[ -n "${BACKUP_S3_ENDPOINT_URL:-}" && "$BACKUP_S3_ENDPOINT_URL" != https://*
   exit 64
 fi
 
-for command in pg_dump age aws sha256sum od tr; do
+for command in pg_dump age aws sha256sum od tr dd; do
   if ! command -v "$command" >/dev/null 2>&1; then
     printf 'Required command is unavailable: %s\n' "$command" >&2
     exit 69
@@ -108,12 +108,28 @@ fi
 filename="fanfic-postgres-${timestamp}-${random_suffix}.dump.age"
 logged_filename="fanfic-postgres-${timestamp}-<random>.dump.age"
 
+# pg_dump 退出码为 0 也可能没有写出归档（例如输出去了别处、stdout 为空），
+# 这时加密、上传与日志都会照常“成功”。custom 格式归档以 "PGDMP" 开头：
+# 逐字节读出前 5 个字节核对，再把它们和其余字节原样交给 age；不符时以 65 退出，
+# pipefail 让脚本在上传前结束。
+require_custom_archive() {
+  local magic
+  magic="$(dd bs=1 count=5 2>/dev/null)" || magic=''
+  if [[ "$magic" != "PGDMP" ]]; then
+    printf 'pg_dump output is not a custom-format archive.\n' >&2
+    exit 65
+  fi
+  printf '%s' "$magic"
+  cat
+}
+
 # 不传 --file：pg_dump 只在省略它时写 stdout；`--file=-` 会被当成当前目录下名为 "-" 的文件。
 pg_dump \
   --format=custom \
   --compress=zstd:6 \
   --no-owner \
   --no-privileges \
+  | require_custom_archive \
   | age \
       --recipient "$BACKUP_AGE_RECIPIENT" \
       --output "$cipher_path"
