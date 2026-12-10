@@ -68,7 +68,7 @@ if [[ -n "${BACKUP_S3_ENDPOINT_URL:-}" && "$BACKUP_S3_ENDPOINT_URL" != https://*
   exit 64
 fi
 
-for command in pg_dump age aws sha256sum; do
+for command in pg_dump age aws sha256sum od tr; do
   if ! command -v "$command" >/dev/null 2>&1; then
     printf 'Required command is unavailable: %s\n' "$command" >&2
     exit 69
@@ -98,7 +98,15 @@ week_path="$(date -u +%G/week-%V)"
 month_path="$(date -u +%Y/%m)"
 weekday="$(date -u +%u)"
 month_day="$(date -u +%d)"
-filename="fanfic-postgres-${timestamp}.dump.age"
+# 只写 Key 在 B2 上仍能“隐藏”名字已知的对象，生命周期规则随后会永久删除被隐藏的版本。
+# 只靠日期与秒级时间的名字可以猜中，所以每次运行加 128 位随机后缀；它不进日志。
+random_suffix="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+if [[ ! "$random_suffix" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'Could not generate a random object name suffix.\n' >&2
+  exit 70
+fi
+filename="fanfic-postgres-${timestamp}-${random_suffix}.dump.age"
+logged_filename="fanfic-postgres-${timestamp}-<random>.dump.age"
 
 pg_dump \
   --format=custom \
@@ -122,18 +130,29 @@ upload_object() {
   local tier="$1"
   local partition="$2"
   local object_key="${BACKUP_S3_PREFIX}/${tier}/${partition}/${filename}"
+  local logged_key="${BACKUP_S3_PREFIX}/${tier}/${partition}/${logged_filename}"
 
-  "${aws_base[@]}" s3api put-object \
-    --bucket "$BACKUP_S3_BUCKET" \
-    --key "$object_key" \
-    --body "$cipher_path" \
-    --content-type "application/octet-stream" \
-    --checksum-algorithm SHA256 \
-    --metadata "format=pg_dump_custom,encryption=age-x25519,cipher_sha256=${cipher_sha256}" \
-    >/dev/null
+  # aws 的错误信息可能带完整对象名，写进日志前把随机后缀遮掉。
+  local aws_stderr aws_status=0
+  aws_stderr="$(
+    "${aws_base[@]}" s3api put-object \
+      --bucket "$BACKUP_S3_BUCKET" \
+      --key "$object_key" \
+      --body "$cipher_path" \
+      --content-type "application/octet-stream" \
+      --checksum-algorithm SHA256 \
+      --metadata "format=pg_dump_custom,encryption=age-x25519,cipher_sha256=${cipher_sha256}" \
+      2>&1 >/dev/null
+  )" || aws_status=$?
+  if [[ -n "$aws_stderr" ]]; then
+    printf '%s\n' "${aws_stderr//"$random_suffix"/<random>}" >&2
+  fi
+  if (( aws_status != 0 )); then
+    return "$aws_status"
+  fi
 
   printf 'backup_uploaded tier=%s key=%s bytes=%s cipher_sha256=%s\n' \
-    "$tier" "$object_key" "$cipher_bytes" "$cipher_sha256"
+    "$tier" "$logged_key" "$cipher_bytes" "$cipher_sha256"
 }
 
 copy_count=1
