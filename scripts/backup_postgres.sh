@@ -110,13 +110,12 @@ logged_filename="fanfic-postgres-${timestamp}-<random>.dump.age"
 
 # pg_dump 退出码为 0 也可能没有写出归档（例如输出去了别处、stdout 为空），
 # 这时加密、上传与日志都会照常“成功”。custom 格式归档以 "PGDMP" 开头：
-# 逐字节读出前 5 个字节核对，再把它们和其余字节原样交给 age；不符时以 65 退出，
-# pipefail 让脚本在上传前结束。
+# 逐字节读出前 5 个字节核对，再把它们和其余字节原样交给 age；不符时静默以 65 退出，
+# 由管道结束后的状态判断决定报告什么。
 require_custom_archive() {
   local magic
   magic="$(dd bs=1 count=5 2>/dev/null)" || magic=''
   if [[ "$magic" != "PGDMP" ]]; then
-    printf 'pg_dump output is not a custom-format archive.\n' >&2
     exit 65
   fi
   printf '%s' "$magic"
@@ -124,6 +123,7 @@ require_custom_archive() {
 }
 
 # 不传 --file：pg_dump 只在省略它时写 stdout；`--file=-` 会被当成当前目录下名为 "-" 的文件。
+set +e
 pg_dump \
   --format=custom \
   --compress=zstd:6 \
@@ -133,6 +133,25 @@ pg_dump \
   | age \
       --recipient "$BACKUP_AGE_RECIPIENT" \
       --output "$cipher_path"
+pipeline_status=("${PIPESTATUS[@]}")
+set -e
+dump_status="${pipeline_status[0]}"
+archive_status="${pipeline_status[1]}"
+age_status="${pipeline_status[2]}"
+
+# 真实 pg_dump 的 custom 归档在关闭前不写任何字节，连库、认证、锁超时等失败时 stdout 为空，
+# 归档检查必然不通过；这时报告 pg_dump 自己的退出码与报错，不改报为 65。
+# 只有检查提前退出导致 pg_dump 收到 SIGPIPE（141）时，才算 pg_dump 自身没有失败。
+if (( dump_status != 0 && !(archive_status != 0 && dump_status == 141) )); then
+  exit "$dump_status"
+fi
+if (( archive_status != 0 )); then
+  printf 'pg_dump output is not a custom-format archive.\n' >&2
+  exit 65
+fi
+if (( age_status != 0 )); then
+  exit "$age_status"
+fi
 
 cipher_bytes="$(wc -c < "$cipher_path" | tr -d '[:space:]')"
 cipher_sha256="$(sha256sum "$cipher_path" | awk '{print $1}')"
