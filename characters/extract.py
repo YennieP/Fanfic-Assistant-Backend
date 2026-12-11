@@ -346,8 +346,9 @@ def _entry_line(entry: dict, en: bool) -> str:
 
 def build_extract_prompt(character_data: dict, material: dict, output_language: str = 'zh') -> str:
     en = output_language == 'en'
-    name = character_data.get('name', 'Unknown Character' if en else '未知角色')
-    context = build_card_context(character_data, output_language)
+    # 卡名会写进条目说明与规则里，同样压成一行，不能另起一行冒充条目（复审 N3）
+    name = _one_line(str(character_data.get('name', 'Unknown Character' if en else '未知角色')))
+    context = build_card_context({**character_data, 'name': name}, output_language)
 
     if material['kind'] == 'text':
         if en:
