@@ -164,7 +164,11 @@ def _list_contents(items: list) -> list[str]:
     return result
 
 
-def build_suggest_prompt(character_data: dict, output_language: str = 'zh') -> str:
+def build_card_context(character_data: dict, output_language: str = 'zh') -> str:
+    """把角色卡已填内容整理成提示词里的上下文（按权重排列）。
+
+    补全建议与素材提取（characters/extract.py）共用，两边看到的角色卡一致。
+    """
     en = output_language == 'en'
     name = character_data.get('name', 'Unknown Character' if en else '未知角色')
     fandom = character_data.get('fandom', '')
@@ -268,7 +272,15 @@ def build_suggest_prompt(character_data: dict, output_language: str = 'zh') -> s
                 mbti_line += f'\nMBTI 在该角色身上的具体体现：{notes}'
         context_lines.append(mbti_line)
 
-    context = '\n'.join(context_lines)
+    return '\n'.join(context_lines)
+
+
+def build_suggest_prompt(character_data: dict, output_language: str = 'zh') -> str:
+    en = output_language == 'en'
+    name = character_data.get('name', 'Unknown Character' if en else '未知角色')
+    context = build_card_context(character_data, output_language)
+    patterns = character_data.get('behavioral_patterns') or []
+    triggers = character_data.get('emotional_triggers') or []
 
     # ── 确定需要补全的字段 ────────────────────────────────────────────────
     empty_fields = []
