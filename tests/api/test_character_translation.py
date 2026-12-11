@@ -181,6 +181,70 @@ def test_translation_success_is_preview_only_and_reattaches_existing_ids(
 
 
 @pytest.mark.django_db
+def test_translation_keeps_item_sources_out_of_the_prompt_and_puts_them_back(
+    api_client, make_user_with_key, monkeypatch,
+):
+    material_source = {
+        'kind': 'material',
+        'title': '示例素材标题甲',
+        'refs': [{'id': 'entry-7', 'start': 61.5}, {'id': 'entry-9', 'start': None}],
+    }
+    provider = FakeProvider(
+        complete_text=(
+            '{"coreValues": ['
+            '{"content": "Courage", "source": {"kind": "ai"}}, '
+            '{"content": "Honesty"}, '
+            '{"content": "Patience", "id": "made-up"}'
+            '], '
+            '"emotionalTriggers": [{"trigger": "Praised", "reaction": "Changes the subject"}]}'
+        ),
+    )
+    monkeypatch.setattr(
+        'characters.translate.resolve_active_provider',
+        lambda _user: SimpleNamespace(instance=provider),
+    )
+    user = make_user_with_key()
+    character = BaseCardFactory(
+        owner=user,
+        language='zh',
+        core_values=[
+            {'id': 'value-1', 'content': '勇气', 'source': material_source},
+            {'id': 'value-2', 'content': '诚实'},
+            {'content': '耐心', 'source': {'kind': 'pasted'}},
+        ],
+        emotional_triggers=[
+            {'id': 'trigger-1', 'trigger': '被夸', 'reaction': '转移话题', 'source': {'kind': 'ai'}},
+        ],
+    )
+    api_client.force_authenticate(user=user)
+
+    response = api_client.post(
+        _translation_url(character.canonical_id),
+        data={'sourceLang': 'zh', 'targetLang': 'en', 'fields': ['coreValues', 'emotionalTriggers']},
+        format='json',
+    )
+
+    assert response.status_code == 200
+    prompt = provider.complete_calls[0].user_prompt
+    for leaked in ('source', '示例素材标题甲', 'entry-7', 'pasted', 'value-1', 'trigger-1'):
+        assert leaked not in prompt
+    assert '勇气' in prompt and '被夸' in prompt
+    assert response.data == {
+        'translations': {
+            'coreValues': [
+                {'id': 'value-1', 'content': 'Courage', 'source': material_source},
+                {'id': 'value-2', 'content': 'Honesty'},
+                {'content': 'Patience', 'source': {'kind': 'pasted'}},
+            ],
+            'emotionalTriggers': [
+                {'id': 'trigger-1', 'trigger': 'Praised', 'reaction': 'Changes the subject', 'source': {'kind': 'ai'}},
+            ],
+        },
+    }
+    assert BaseCard.objects.count() == 1
+
+
+@pytest.mark.django_db
 def test_translation_provider_error_keeps_global_safe_contract_and_no_card_write(
     api_client, make_user_with_key, monkeypatch,
 ):

@@ -83,7 +83,7 @@ Windows：
 | Character suggestions | `/api/characters/suggest-completions/` | 仅返回可审阅的补全建议，不写入 BaseCard；缺少角色名返回 400 `missing_required_fields`，空生成结果返回 500 `suggestion_result_invalid` |
 | Material extraction | `/api/characters/extract-from-material/` | 从粘贴的观察（`material.kind=text`）或选中的素材条目（`kind=entries`，每条带编号（与素材文件相同，只能用字母、数字、`_`、`-`，最多 64 个）、类型 `line` / `caption` / `observation`、可空的时间、相对这张卡的说话人 `self` / `other` / `unknown` 与名字、原文 / 译文）提取可审阅的角色卡建议，不写入 BaseCard、不保存素材；响应与补全建议同形状，另带 `evidence`（只保留请求里出现过的条目编号，粘贴文字时为空）与 `lowConfidence`。一次最多 400 条、选中文字合计 15,000 字；缺少角色名返回 400 `missing_required_fields`，素材为空、超限、格式不对分别返回 400 `material_empty`、`material_too_large`、`material_invalid`（均在解析 provider 前；请求体不是对象时按缺少角色名处理）；名字与文字里的换行和控制字符在提示词里压成一行，空生成结果返回 500 `suggestion_result_invalid`；LlmCallLog feature 为 `character_extract`，不记素材原文 |
 | AU Mods | `/api/characters/{character_id}/mods/` | 角色下的 AU Mod CRUD |
-| Translation | `/api/characters/{canonical_id}/translate/`, `/versions/` | 翻译预览与多语言版本查询；源版本不存在返回 404 `character_not_found`，空或非对象翻译结果返回 500 `translation_result_invalid` |
+| Translation | `/api/characters/{canonical_id}/translate/`, `/versions/` | 翻译预览与多语言版本查询；列表条目的 `id` 与来源 `source` 不发给模型，译完按位置原样放回（模型写出的不采用）；源版本不存在返回 404 `character_not_found`，空或非对象翻译结果返回 500 `translation_result_invalid` |
 | Relationships | `/api/relationships/` | 关系实体与 nested memberships；membership PATCH 支持标签、红线、称呼及 `inheritExclude` |
 | Taxonomy | `/api/taxonomy/`, `/api/label-history/` | 双语标签体系与历史 |
 | Generation | `/api/generate/stream/` | SSE 流式生成；可选 `providerOverride` 仅覆盖本次请求 |
