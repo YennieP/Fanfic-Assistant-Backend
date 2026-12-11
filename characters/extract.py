@@ -32,6 +32,8 @@ MAX_MATERIAL_ENTRIES = 400
 # 与素材文件格式一致：单条文字最多 2000 字
 MAX_ENTRY_TEXT_CHARS = 2_000
 MAX_REF_CHARS = 64
+# 与素材文件格式的条目编号相同；编号会原样写进提示词，不能带空白或换行
+REF_PATTERN = re.compile(r'[A-Za-z0-9_-]{1,64}')
 MAX_SPEAKER_NAME_CHARS = 100
 
 ENTRY_KINDS = ('line', 'caption', 'observation')
@@ -124,6 +126,8 @@ def normalize_material(raw) -> dict:
         ref = ref.strip()
         if len(ref) > MAX_REF_CHARS:
             raise _invalid(f'{at}编号过长')
+        if not REF_PATTERN.fullmatch(ref):
+            raise _invalid(f'{at}编号只能用字母、数字、下划线和连字符')
         if ref in seen:
             raise _invalid(f'{at}编号重复')
         seen.add(ref)
@@ -300,8 +304,13 @@ def _fmt_time(seconds) -> str:
     return f'{text}.{tenths}' if tenths else text
 
 
+# 换行、其他控制字符和 Unicode 行 / 段分隔符：素材里的文字和名字都压成一行，
+# 不能在提示词里另起一行冒充别的条目（复审 F1）
+_LINE_BREAKS = re.compile(r'\s*[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]+\s*')
+
+
 def _one_line(text: str) -> str:
-    return re.sub(r'\s*[\r\n]+\s*', ' ', text)
+    return _LINE_BREAKS.sub(' ', text).strip()
 
 
 def _entry_line(entry: dict, en: bool) -> str:
@@ -313,7 +322,7 @@ def _entry_line(entry: dict, en: bool) -> str:
     else:
         when = f'{_fmt_time(start)}–{_fmt_time(end)}'
 
-    name = entry['speaker_name']
+    name = _one_line(entry['speaker_name'])
     if entry['kind'] == 'caption':
         who = 'Caption' if en else '花字'
     elif entry['kind'] == 'observation':
@@ -458,7 +467,9 @@ class ExtractFromMaterialView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        character_data = request.data.get('character_data')
+        # 请求体是数组、字符串等非对象时按缺少字段处理，不走全局 500（复审 N1）
+        data = request.data if isinstance(request.data, dict) else {}
+        character_data = data.get('character_data')
         if not isinstance(character_data, dict):
             character_data = {}
         name = character_data.get('name')
@@ -469,11 +480,11 @@ class ExtractFromMaterialView(APIView):
             )
 
         try:
-            material = normalize_material(request.data.get('material'))
+            material = normalize_material(data.get('material'))
         except MaterialError as e:
             return Response({'code': e.code, 'detail': e.detail}, status=400)
 
-        output_language = request.data.get('output_language') or 'zh'
+        output_language = data.get('output_language') or 'zh'
         en = output_language == 'en'
         system = EXTRACT_SYSTEM_PROMPT_EN if en else EXTRACT_SYSTEM_PROMPT
         user_prompt = build_extract_prompt(character_data, material, 'en' if en else 'zh')
