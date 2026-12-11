@@ -7,7 +7,7 @@ from .views import (
     LabelHistoryView,
 )
 from django.urls import path
-from . import suggest, translate
+from . import extract, suggest, translate
 
 router = routers.DefaultRouter()
 router.register(r'characters', BaseCardViewSet, basename='character')
@@ -22,6 +22,7 @@ relationships_router.register(r'memberships', RelationshipMembershipViewSet, bas
 urlpatterns = [
     # 具体路径必须在 router include 之前，防止被 {id}/ 模式拦截
     path('characters/suggest-completions/', suggest.SuggestCompletionsView.as_view(), name='character-suggest'),
+    path('characters/extract-from-material/', extract.ExtractFromMaterialView.as_view(), name='character-extract'),
     path('characters/<uuid:canonical_id>/translate/', translate.TranslateView.as_view(), name='character-translate'),
     path('characters/<uuid:canonical_id>/versions/', translate.VersionsView.as_view(), name='character-versions'),
     path('', include(router.urls)),

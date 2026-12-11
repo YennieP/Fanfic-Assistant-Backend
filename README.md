@@ -81,6 +81,7 @@ Windows：
 | LLM config | `/api/auth/llm-config/`, `/api/auth/llm-config/verify/` | 候选 Key 真实验证后保存、已存 Key 显式验证与当前 provider；响应包含 catalog `enabled` / `disabledReason`，不返回明文 Key |
 | Characters | `/api/characters/` | BaseCard CRUD |
 | Character suggestions | `/api/characters/suggest-completions/` | 仅返回可审阅的补全建议，不写入 BaseCard；缺少角色名返回 400 `missing_required_fields`，空生成结果返回 500 `suggestion_result_invalid` |
+| Material extraction | `/api/characters/extract-from-material/` | 从粘贴的观察（`material.kind=text`）或选中的素材条目（`kind=entries`，每条带编号、类型 `line` / `caption` / `observation`、可空的时间、相对这张卡的说话人 `self` / `other` / `unknown` 与名字、原文 / 译文）提取可审阅的角色卡建议，不写入 BaseCard、不保存素材；响应与补全建议同形状，另带 `evidence`（只保留请求里出现过的条目编号，粘贴文字时为空）与 `lowConfidence`。一次最多 400 条、选中文字合计 15,000 字；缺少角色名返回 400 `missing_required_fields`，素材为空、超限、格式不对分别返回 400 `material_empty`、`material_too_large`、`material_invalid`（均在解析 provider 前），空生成结果返回 500 `suggestion_result_invalid`；LlmCallLog feature 为 `character_extract`，不记素材原文 |
 | AU Mods | `/api/characters/{character_id}/mods/` | 角色下的 AU Mod CRUD |
 | Translation | `/api/characters/{canonical_id}/translate/`, `/versions/` | 翻译预览与多语言版本查询；源版本不存在返回 404 `character_not_found`，空或非对象翻译结果返回 500 `translation_result_invalid` |
 | Relationships | `/api/relationships/` | 关系实体与 nested memberships；membership PATCH 支持标签、红线、称呼及 `inheritExclude` |
