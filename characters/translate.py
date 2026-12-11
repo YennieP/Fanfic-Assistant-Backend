@@ -58,22 +58,37 @@ TRANSLATE_SYSTEM_PROMPT = """你是一个专业的角色卡翻译助手。
 返回的 JSON 结构必须与输入完全相同，只是所有字符串内容被翻译成 {target_lang}。"""
 
 
+# 列表条目上不交给模型翻译、译完原样放回的键：
+# id（减少 token、避免误翻）；source 是条目来源（CHAR-005），其中素材标题是用户起的名字，
+# refs 里是素材条目 id，都不该被翻译，也不必发给服务商。
+_KEPT_ITEM_KEYS = ('id', 'source')
+
+
 def _strip_ids(value):
-    """递归移除 'id' 字段，减少 token、避免 LLM 误翻 ID。"""
+    """递归移除 'id' 字段，列表条目上的 'source' 也一并移除；译完由 _reattach_ids 放回。"""
     if isinstance(value, list):
-        return [_strip_ids(item) for item in value]
+        return [
+            _strip_ids({k: v for k, v in item.items() if k != 'source'})
+            if isinstance(item, dict) else _strip_ids(item)
+            for item in value
+        ]
     if isinstance(value, dict):
         return {k: _strip_ids(v) for k, v in value.items() if k != 'id'}
     return value
 
 
 def _reattach_ids(translated_value, original_value):
-    """把原始 ID 回填到翻译结果对应位置。"""
+    """把原始 id 与来源回填到翻译结果对应位置；模型自己写出的 id / source 不采用。"""
     if isinstance(original_value, list) and isinstance(translated_value, list):
         result = []
         for orig, trans in zip(original_value, translated_value):
-            if isinstance(orig, dict) and 'id' in orig and isinstance(trans, dict):
-                result.append({'id': orig['id'], **{k: v for k, v in trans.items() if k != 'id'}})
+            if isinstance(orig, dict) and isinstance(trans, dict):
+                kept = {k: orig[k] for k in _KEPT_ITEM_KEYS if k in orig}
+                translated = {k: v for k, v in trans.items() if k not in _KEPT_ITEM_KEYS}
+                if 'id' in kept:
+                    result.append({'id': kept['id'], **translated, **{k: v for k, v in kept.items() if k != 'id'}})
+                else:
+                    result.append({**translated, **kept})
             else:
                 result.append(trans)
         # LLM 截断时，用原始补全剩余条目
