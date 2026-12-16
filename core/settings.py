@@ -75,11 +75,51 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'core.wsgi.application'
 
+# PostgreSQL 连接的「快速失败」参数（libpq 连接参数，经 psycopg2 透传）。
+# 背景：Postgres 重新部署时旧实例下线、新实例接管有几秒空窗。之前没有任何超时，
+# 一次 /health/ 请求在空窗里卡了约 270 秒才返回 503；gunicorn gthread 的 --timeout
+# 管不到卡在单个线程里的请求。目标是数据库不可达时请求在几秒内失败，而不是挂几分钟。
+POSTGRES_FAST_FAIL_OPTIONS = {
+    # 建立新连接最多等 5 秒（libpq 对每个候选地址分别计时）。Railway 私网里正常建连
+    # 远低于 1 秒，5 秒足够容纳偶发抖动，又能让停机空窗里的请求很快拿到错误。
+    # 注意：libpq 的主机名解析（getaddrinfo）发生在计时之外，不受这个值约束。
+    'connect_timeout': 5,
+    # 开启 TCP keepalive，及时发现「对端已消失但没发 RST」的空闲长连接
+    # （conn_max_age=600 会让连接空闲保留最多 10 分钟）。空闲 30 秒后开始探测，
+    # 每 10 秒一次，连续 3 次无响应即判定断开：死连接约 60 秒内被系统关掉，
+    # 探测流量对数据库可以忽略。
+    'keepalives': 1,
+    'keepalives_idle': 30,
+    'keepalives_interval': 10,
+    'keepalives_count': 3,
+    # 已发出的数据 10 秒内没有收到 TCP 确认就断开（Linux TCP_USER_TIMEOUT，单位毫秒；
+    # 其他系统上 libpq 会忽略）。keepalive 只管空闲连接，管不到「复用旧长连接发出
+    # 查询后对端已消失」的情况；这个值补上这一段。它只看 TCP 层确认，不会打断
+    # 数据库正常执行中的慢查询。
+    'tcp_user_timeout': 10000,
+}
+
+
+def build_database_config(database_url):
+    """把 DATABASE_URL 解析成 Django 数据库配置，PostgreSQL 时附带快速失败参数。"""
+    config = dj_database_url.parse(
+        database_url,
+        conn_max_age=600,
+        # 复用长连接前先检查它是否仍可用；旧连接已失效时 Django 会丢弃并重新建连，
+        # 而不是让本次请求直接撞上失效连接报错。
+        conn_health_checks=True,
+    )
+    if config.get('ENGINE') == 'django.db.backends.postgresql':
+        # URL 查询串里显式写的同名参数（如 ?connect_timeout=10）优先，方便临时调整。
+        config['OPTIONS'] = {**POSTGRES_FAST_FAIL_OPTIONS, **config.get('OPTIONS', {})}
+    return config
+
+
 # 数据库：优先读 DATABASE_URL（Railway 注入），fallback 到本地 SQLite
 DATABASE_URL = os.getenv('DATABASE_URL')
 if DATABASE_URL:
     DATABASES = {
-        'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600)
+        'default': build_database_config(DATABASE_URL)
     }
 else:
     DATABASES = {
