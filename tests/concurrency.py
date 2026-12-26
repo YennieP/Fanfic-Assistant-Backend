@@ -4,12 +4,14 @@
 测试里模拟并发修改时，如果直接写 timezone.now() 或依赖 auto_now 自然推进，
 版本是否真的变化就取决于系统时钟的分辨率：
 
-- Linux / macOS：time.time() 走 clock_gettime，纳秒级，连续两次调用必然不同。
+- Linux / macOS：time.time() 走 clock_gettime，但 datetime 只精确到微秒，
+  连续两次 timezone.now() 同样可能返回同一个值，并不保证不同。
 - Windows：time.time() 走 GetSystemTimeAsFileTime，分辨率 15.625ms，
-  连续两次 timezone.now() 经常返回同一个值。
+  连续两次 timezone.now() 返回同一个值的机会更大。
 
-于是「创建片段 → 立刻模拟并发修改」这两步会落在同一个时钟 tick 里，
-updated_at 没变，接口认为版本没过期，断言 409 的用例在 Windows 上就会失败。
+于是「创建片段 → 立刻模拟并发修改」这两步可能落在同一个时钟 tick 里，
+updated_at 没变，接口认为版本没过期，断言 409 的用例就会失败；
+Windows 上最容易出现，Linux / macOS 上也不能排除。
 
 这里显式把时间戳推到已知值和当前时间之后，让「版本已经变了」这件事
 与时钟精度无关，三个平台上行为一致。
