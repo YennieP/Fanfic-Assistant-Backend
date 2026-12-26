@@ -97,6 +97,7 @@ class ProviderError(Exception):
       provider_timeout                — provider 超时
       provider_connection_failed      — provider 连接失败
       provider_temporarily_unavailable — 其他安全归一化的上游错误
+      generation_truncated            — 写作流式输出达到长度上限，正文未完成（目前只有 Anthropic）
       generation_failed               — 非预期技术异常（兜底，由 views.py 使用）
 
     与普通 Exception 的区别：
