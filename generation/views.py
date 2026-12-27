@@ -10,7 +10,9 @@ from django.core.cache import cache
 from characters.effective_context import build_effective_character_context
 from characters.models import BaseCard, AUMod
 from users.encryption import decrypt_key
-from .prompt import build_prompt
+from .prompt import build_prompt_with_requirements
+from .providers.catalog import get_provider_definition
+from .receipts import build_receipt_payload, sign_receipt
 from .provider_service import resolve_active_provider, resolve_provider
 from .providers.base import ProviderError, close_provider_resource
 from logs.decorators import log_llm_call
@@ -248,7 +250,7 @@ class GenerateStreamView(APIView):
             resolved_relationship_ids,
         )
 
-        system_prompt, user_prompt = build_prompt(
+        system_prompt, user_prompt, requirements = build_prompt_with_requirements(
             character, au_mod, scene_input, style_fragments,
             output_language=output_language,
             effective_context=effective_context,
@@ -273,9 +275,22 @@ class GenerateStreamView(APIView):
                     generation_id=generation_id,
                     request_id=stream_request_id,
                 )
+                chunks = []
                 for chunk in stream:
+                    chunks.append(chunk)
                     data = json.dumps({'type': 'chunk', 'content': chunk}, ensure_ascii=False)
                     yield f'data: {data}\n\n'
+
+                receipt = _issue_receipt(
+                    generation_id=generation_id,
+                    character_id=character.id,
+                    au_mod_id=au_mod.id if au_mod else None,
+                    relationship_ids=effective_context.active_relationship_ids,
+                    scene_input=scene_input,
+                    requirements=requirements,
+                    resolved_provider=resolved_provider,
+                    text=''.join(chunks),
+                )
 
                 done_data = json.dumps({
                     'type': 'done',
@@ -286,6 +301,8 @@ class GenerateStreamView(APIView):
                     'currentFragmentId': str(style_fragments[0].id) if style_fragments else None,
                     # 包含 tags 供前端提取 scene_type / emotion 等维度展示
                     'candidates': [_fragment_to_candidate(f) for f in all_candidates],
+                    # EVAL-007：签名回执，评估时据此核对；签发失败为 null，不影响生成。
+                    'receipt': receipt,
                 })
                 yield f'data: {done_data}\n\n'
             except ProviderError as e:
@@ -309,6 +326,24 @@ class GenerateStreamView(APIView):
         response['Cache-Control'] = 'no-cache'
         response['X-Accel-Buffering'] = 'no'
         return response
+
+
+def _issue_receipt(*, resolved_provider, **fields) -> str | None:
+    """签发生成回执。任何异常都只记异常类型并返回 None，不能让生成失败。"""
+    try:
+        definition = (
+            getattr(resolved_provider, 'definition', None)
+            or get_provider_definition(resolved_provider.name)
+        )
+        payload = build_receipt_payload(
+            provider=resolved_provider.name,
+            model=definition.model if definition else '',
+            **fields,
+        )
+        return sign_receipt(payload)
+    except Exception as exc:
+        logger.warning('Generation receipt signing failed type=%s', type(exc).__name__)
+        return None
 
 
 def _error_stream(code: str):
