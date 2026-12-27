@@ -1,3 +1,5 @@
+from fractions import Fraction
+
 from django.db import models
 from django.contrib.auth.models import User
 import uuid
@@ -141,7 +143,9 @@ class ConsistencyScore(models.Model):
         if self.schema_version is not None and self.overall_user_rating is not None:
             if self.total_score is None:
                 return None
-            return round(self.overall_user_rating * 0.7 + self.total_score * 0.3, 1)
+            # 总分有一位小数，加权后可能落在百分位的 5 上；与总分一样按四舍五入，不用 round 的银行家舍入。
+            composite = Fraction(7 * self.overall_user_rating, 10) + Fraction(3, 10) * Fraction(str(self.total_score))
+            return float(Fraction(int(composite * 20 + 1) // 2, 10))
         if self.user_rating is not None and self.score is not None:
             return round(self.user_rating * 0.7 + self.score * 0.3, 1)
         if self.schema_version is not None:
