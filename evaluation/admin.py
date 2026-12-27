@@ -12,6 +12,11 @@ class ConsistencyScoreAdmin(admin.ModelAdmin):
         'id', 'user', 'character', 'au_mod',
         'generation_log', 'judge_call_log',
         'score', 'judge_reasoning', 'judge_model', 'created_at',
+        # EVAL-007 新增的模型输出列同样只读；作者评分列与 user_rating 一样不设只读。
+        'schema_version', 'legacy_path', 'requirements', 'judge_prompt_version',
+        'item_results', 'dimensions', 'red_lines', 'length_check', 'uncertainties',
+        'total_score', 'basis', 'reference_status', 'excluded_from_calibration',
+        'judge_provider', 'generation_provider', 'generation_model', 'judge_raw_output',
     ]
     search_fields = ['character__name', 'judge_reasoning']
 
