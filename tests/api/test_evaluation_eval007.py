@@ -327,6 +327,28 @@ def test_relationship_deleted_after_generation(api_client, monkeypatch, author):
         {'source': f'relationship:{relationship_id}', 'field': 'overall_tone', 'dimension': 'relationship'},
     ]
     assert '旧关系' not in judge.complete_calls[0].user_prompt
+    # 方案 §5.2：生成时有的关系被删，是“已删除，未评估”，不是“没有关系”
+    assert _dimension(response, 'relationship')['status'] == 'not_evaluated'
+    assert _dimension(response, 'relationship')['reason'] == 'deleted_after_generation'
+
+
+@pytest.mark.django_db
+def test_card_items_cleared_after_generation_are_not_evaluated(api_client, monkeypatch, author):
+    done = _generate(api_client, monkeypatch, author.character)
+    author.character.quick_labels = []
+    author.character.forbidden_behaviors = []
+    author.character.save()
+    _use_judge(monkeypatch, JudgeProvider(judge_json(('S1', 'met'), ('G1', 'met'), ('Y1', 'met'), ('Y2', 'met'))))
+
+    response = _evaluate(api_client, done)
+
+    assert response.status_code == 200
+    for name in ('character', 'red_lines'):
+        assert _dimension(response, name)['status'] == 'not_evaluated'
+        assert _dimension(response, name)['reason'] == 'deleted_after_generation'
+    assert response.data['total_score'] is None
+    deleted = {w['code']: w for w in response.data['warnings']}['requirements_deleted']
+    assert deleted['count'] == 3
 
 
 @pytest.mark.django_db

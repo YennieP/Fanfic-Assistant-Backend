@@ -52,6 +52,15 @@ _DIMENSION_LABELS = {
 }
 
 
+# 生成时有、评估时这一分项的条目全被删光：是“已删除，未评估”，不是“不适用”（方案 §5.2）。
+REASON_DELETED_AFTER_GENERATION = 'deleted_after_generation'
+_REASONING_TEXT_LIMIT = 40
+
+
+def _deleted_in(plan: EvaluationPlan, dimension: str) -> bool:
+    return any(entry.get('dimension') == dimension for entry in plan.deleted)
+
+
 def _round_half_up(value: Fraction, digits: int = 0) -> Fraction:
     scale = 10 ** digits
     return Fraction(int(value * scale * 2 + 1) // 2, scale)
@@ -225,6 +234,8 @@ def _dimension_result(dimension: str, plan: EvaluationPlan, item_results: list[d
     result = {'dimension': dimension, 'k': k, 'n': n, 'counts': counts, 'score': None}
     if dimension in plan.unavailable:
         result.update(status='not_evaluated', reason=plan.unavailable[dimension])
+    elif n == 0 and _deleted_in(plan, dimension):
+        result.update(status='not_evaluated', reason=REASON_DELETED_AFTER_GENERATION)
     elif n == 0:
         result.update(status='not_applicable', reason=_NOT_APPLICABLE_REASON[dimension])
     elif k == 0:
@@ -249,6 +260,8 @@ def _red_line_dimension(plan: EvaluationPlan, red_lines: list[dict]) -> dict:
     if n == 0:
         if plan.unavailable.get(DIM_SCENE) == REASON_NO_SCENE:
             result.update(status='not_evaluated', reason=REASON_NO_SCENE)
+        elif _deleted_in(plan, DIM_RED_LINES):
+            result.update(status='not_evaluated', reason=REASON_DELETED_AFTER_GENERATION)
         else:
             result.update(status='not_applicable', reason='no_red_lines')
     elif not judged:
@@ -258,13 +271,23 @@ def _red_line_dimension(plan: EvaluationPlan, red_lines: list[dict]) -> dict:
     return result
 
 
+def _describe(entry: dict) -> str:
+    """旧前端只显示 reasoning：除编号外写出条目文字（过长截断）和模型给的理由。"""
+    text = ' '.join((entry.get('text') or '').split())
+    if len(text) > _REASONING_TEXT_LIMIT:
+        text = text[:_REASONING_TEXT_LIMIT] + '…'
+    described = f"{entry['rid']}「{text}」" if text else entry['rid']
+    note = ' '.join((entry.get('note') or '').split())
+    return f'{described}（{note}）' if note else described
+
+
 def compose_reasoning(result: dict) -> str:
     """judge_reasoning 由服务端按分项结论拼接（旧前端过渡期显示用）。"""
     parts = []
     by_rid_status: dict[str, list[str]] = {}
     for entry in result['item_results']:
         if entry['counted'] and entry['status'] in ('deviated', 'missing'):
-            by_rid_status.setdefault(f"{entry['dimension']}:{entry['status']}", []).append(entry['rid'])
+            by_rid_status.setdefault(f"{entry['dimension']}:{entry['status']}", []).append(_describe(entry))
     for dimension in result['dimensions']:
         name = dimension['dimension']
         if name == DIM_RED_LINES:
@@ -281,8 +304,8 @@ def compose_reasoning(result: dict) -> str:
             parts.append(text)
         elif dimension['status'] == 'not_evaluated':
             parts.append(f'{label}未评估')
-    violated = [e['rid'] for e in result['red_lines'] if e['verdict'] == 'violated']
-    possible = [e['rid'] for e in result['red_lines'] if e['verdict'] == 'possible_violation']
+    violated = [_describe(e) for e in result['red_lines'] if e['verdict'] == 'violated']
+    possible = [_describe(e) for e in result['red_lines'] if e['verdict'] == 'possible_violation']
     if violated:
         parts.append(f"违反红线 {'、'.join(violated)}")
     if possible:

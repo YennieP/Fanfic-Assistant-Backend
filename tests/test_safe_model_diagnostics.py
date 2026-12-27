@@ -92,9 +92,9 @@ def test_valid_judge_reasoning_keeps_api_and_persistence(api_client,user_factory
     api_client.force_authenticate(user=user)
     with capture_logger('evaluation.views') as sink:
         response=api_client.post('/api/evaluation/score/',{'generationId':str(generation.generation_id),'characterId':str(card.id),'generatedText':PROMPT},format='json')
-    # reasoning 由服务端按分项结论拼接；模型的说明留在逐条结果里，日志都不含正文和模型输出
+    # reasoning 由服务端按分项结论拼接，带条目文字和模型说明（旧前端只显示它）；日志都不含正文和模型输出
     assert response.status_code==200 and response.data['score']==0
-    assert response.data['reasoning']==saved_reasoning(user)=='总分 0.0；角色言行 0 分（基于 1/1 条），偏离 P1；场景落实未评估；情节目标未评估'
+    assert response.data['reasoning']==saved_reasoning(user)==f'总分 0.0；角色言行 0 分（基于 1/1 条），偏离 P1「性格标签：冷静」（{OUTPUT}）；场景落实未评估；情节目标未评估'
     item=response.data['item_results'][-1]
     assert item['note']==OUTPUT and item['quotes'][0]['verified'] is True
     saved=ConsistencyScore.objects.get(user=user)

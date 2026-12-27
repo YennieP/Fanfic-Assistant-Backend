@@ -111,11 +111,11 @@ Windows：
 - 评估 score/rate 的显式业务失败统一返回 `{"code": "...", "detail": "..."}`，机器码为 `missing_required_fields`（400）、`invalid_generation_id`（400）、`receipt_invalid`（400）、`receipt_mismatch`（409）、`generation_not_found`（404）、`character_not_found`（404）、`legacy_evaluation_unavailable`（422）、`nothing_to_evaluate`（422）、`rate_limited`（429）、`evaluation_truncated`（500）、`evaluation_result_invalid`（500）、`generation_failed`（500）、`missing_user_rating`、`invalid_user_rating` 与 `evaluation_not_found`。该批次不涉及 SSE，provider 失败继续沿用既有安全错误码。
 - 评估（EVAL-007）：
   - 请求：`generationId`、`generatedText` 必填。新前端带 `receipt`（生成 `done` 事件里的回执，原样回传）和 `clientContract: 1`，过渡期内同时附带旧字段 `characterId`、`auModId`、`activeRelationshipIds`、`resolvedRelationshipIds`、`sceneInput`、`outputLanguage`。
-  - 有回执时验签，并核对 `generationId` 与正文指纹；角色、AU、关系（按回执顺序）、场景和语言一律从回执读取，用同一个要求清单函数重建生成时的清单，逐条与回执指纹比对。生成后改过、新增的条目不计分，删除的条目单独列出。没有回执、`receipt: null` 或回执版本不认识时走旧路径：沿用请求字段，结果标为未校验（`verified: false`、`legacyPath`），并排除在校准数据之外。过渡期内回执只防意外、不防故意：客户端删掉回执就会走旧路径。
+  - 有回执时验签，并核对 `generationId` 与正文指纹；角色、AU、关系（按回执顺序）、场景和语言一律从回执读取，用同一个要求清单函数重建生成时的清单，逐条与回执指纹比对。生成后改过、新增的条目不计分，删除的条目单独列出；某个分项的条目在生成后被全部删除时，该分项为未评估（`deleted_after_generation`），不是不适用。没有回执、`receipt: null` 或回执版本不认识时走旧路径：沿用请求字段，结果标为未校验（`verified: false`、`legacyPath`），并排除在校准数据之外。过渡期内回执只防意外、不防故意：客户端删掉回执就会走旧路径。
   - 生成记录只认当前用户、`feature=character_generate`、`status=success` 的记录。同一次生成可以评估多次。
   - 一次评分模型调用逐条作答：符合 / 偏离 / 未完成 / 本场景未触发 / 无法判断；红线为违反 / 未违反 / 无法判断。偏离、未完成、违反须附原文引文，后端按 NFKC 与引号、省略号、空白的宽松规范化在原文中定位，返回按码点计的 `[start, end)`，找不到的标为未核实、不计分；红线引文未核实时为“可能违反”，不封顶。`max_tokens` 按条目数推算，上限 4000；`finish_reason` 为截断时返回 `evaluation_truncated`。
   - 打分：分项只计符合、偏离、未完成三种状态，分项分 = 10 × 符合 / k，四舍五入为整数；总分 = 角色言行 × 0.5 + 关系、场景、情节中已评几项的平均 × 0.5，只有角色言行已评时等于它，四舍五入保留一位；角色言行未评时没有总分；有核实过的红线违反时总分不超过 3。篇幅按前端口径程序计数（中文数非空白字符、英文数单词），档位边界放宽 20% 判定，不计入总分。这些口径都未经验证。
-  - 响应：`evaluationId`、`schemaVersion`、`verified`、`legacyPath`、`score`（角色言行分项，供旧前端过渡期使用）、`reasoning`（服务端按分项结论拼接）、`totalScore`、`dimensions`、`itemResults`、`redLines`、`lengthCheck`、`uncertainties`、`basis`、`references`、`warnings`。动态数据一律用对象列表。
+  - 响应：`evaluationId`、`schemaVersion`、`verified`、`legacyPath`、`score`（角色言行分项，供旧前端过渡期使用）、`reasoning`（服务端按分项结论拼接，偏离、未完成和违反的条目写出编号、条目文字（超过 40 字截断）和模型说明）、`totalScore`、`dimensions`、`itemResults`、`redLines`、`lengthCheck`、`uncertainties`、`basis`、`references`、`warnings`。动态数据一律用对象列表。
   - 不带 `clientContract` 的旧前端请求，如果角色言行不适用或未评估，返回 `legacy_evaluation_unavailable`，不返回 0 分。
   - 评估接口限流每用户每 60 秒 10 次，与生成接口同一套机制，计数各自独立；已知缺陷同生成接口：按进程计数、不是原子操作。
 - LLM 配置的保存、切换与显式验证入口中，不支持的 provider 和缺少 API Key 的显式失败统一返回 `{"code": "...", "detail": "..."}`，机器码分别为 `unsupported_provider` 与 `no_api_key`；原 400 状态和中文 `detail` 语义保持不变。成功响应、Key 加密与写入时机、active provider 切换条件及既有 `ProviderError` 安全错误码均未改变。
