@@ -39,7 +39,11 @@ class ConsistencyScore(models.Model):
     )
 
     generated_text = models.TextField(help_text='被评估的生成文本')
-    score = models.IntegerField(help_text='LLM judge 评分，0-10 整数')
+    # EVAL-007 起新记录在此存“角色言行”分项分数；该分项未评估时为空（方案决定 D5）。
+    score = models.IntegerField(
+        null=True, blank=True,
+        help_text='旧记录：LLM judge 整体人设分；EVAL-007 新记录：角色言行分项分数。0-10，未评估为空',
+    )
     judge_reasoning = models.TextField(help_text='judge 的评分理由')
     judge_model = models.CharField(max_length=64, help_text='执行评估的模型名')
 
@@ -52,6 +56,58 @@ class ConsistencyScore(models.Model):
     user_rated_at = models.DateTimeField(
         null=True, blank=True,
         help_text='用户提交人工评分的时间'
+    )
+
+    # ── EVAL-007 逐条核对（方案 §7.1）──────────────────────────────
+    # 全部可为空：迁移执行时仍在运行的旧代码插入新行不带这些列，不能因 NOT NULL 失败；
+    # 旧记录这些列都为空，schema_version 为空即旧记录。
+    LEGACY_PATH_CHOICES = [
+        ('none', '已校验（有回执）'),
+        ('no_receipt', '没有回执'),
+        ('issue_failed', '回执签发失败'),
+        ('unknown_version', '回执版本不认识'),
+    ]
+    schema_version = models.PositiveSmallIntegerField(
+        null=True, blank=True, help_text='评估记录格式版本；空为 EVAL-007 之前的旧记录'
+    )
+    legacy_path = models.CharField(
+        max_length=16, null=True, blank=True, choices=LEGACY_PATH_CHOICES,
+        help_text='none 为已校验；其余为未校验的原因'
+    )
+    requirements = models.JSONField(
+        null=True, blank=True, help_text='评分时用的要求清单：编号、来源、文字、哈希、注入状态'
+    )
+    judge_prompt_version = models.CharField(max_length=32, null=True, blank=True)
+    item_results = models.JSONField(null=True, blank=True, help_text='逐条结果')
+    dimensions = models.JSONField(null=True, blank=True, help_text='各分项结果')
+    red_lines = models.JSONField(null=True, blank=True, help_text='红线与禁止项逐条判定')
+    length_check = models.JSONField(null=True, blank=True, help_text='篇幅程序计数结果')
+    uncertainties = models.JSONField(null=True, blank=True, help_text='不确定项')
+    total_score = models.FloatField(
+        null=True, blank=True, help_text='总分（封顶后）；角色言行未评估时为空'
+    )
+    basis = models.JSONField(
+        null=True, blank=True, help_text='总分由哪几项合成、各分项 k/n、封顶情况、未注入条目数'
+    )
+    reference_status = models.JSONField(
+        null=True, blank=True, help_text='资料缺失、改动等警告，对象列表'
+    )
+    excluded_from_calibration = models.BooleanField(
+        null=True, blank=True, help_text='为真时不进 EVAL-002 的权重校准'
+    )
+    judge_provider = models.CharField(max_length=32, null=True, blank=True)
+    generation_provider = models.CharField(
+        max_length=32, null=True, blank=True, help_text='取自回执'
+    )
+    generation_model = models.CharField(
+        max_length=64, null=True, blank=True, help_text='取自回执'
+    )
+    overall_user_rating = models.IntegerField(
+        null=True, blank=True, help_text='作者对整段的人工评分，0-10；空为未评分'
+    )
+    overall_user_rated_at = models.DateTimeField(null=True, blank=True)
+    judge_raw_output = models.TextField(
+        null=True, blank=True, help_text='评分模型原始输出，截断保存，供排查'
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -74,3 +130,36 @@ class ConsistencyScore(models.Model):
         if self.user_rating is not None:
             return round(self.user_rating * 0.7 + self.score * 0.3, 1)
         return float(self.score)
+
+
+class EvaluationFeedback(models.Model):
+    """
+    作者对某一次评分模型输出的“判对 / 判错”（EVAL-007 方案 §7.1、§7.3）。
+
+    挂在那一次评估上；重新评估后旧反馈留在旧评估里。req 为空字符串表示针对整个分项。
+    唯一约束保证同一目标只有一条，写入用 upsert。
+    """
+    evaluation = models.ForeignKey(
+        ConsistencyScore, on_delete=models.CASCADE, related_name='feedback'
+    )
+    dimension = models.CharField(max_length=32, help_text='分项代码')
+    req = models.CharField(
+        max_length=64, blank=True, default='',
+        help_text='要求编号；空字符串表示整个分项',
+    )
+    verdict = models.CharField(max_length=16, help_text='作者的判定')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['evaluation', 'dimension', 'req'],
+                name='evaluation_feedback_unique_target',
+            ),
+        ]
+
+    def __str__(self):
+        target = self.req or '整项'
+        return f'{self.evaluation_id} {self.dimension}/{target}: {self.verdict}'
