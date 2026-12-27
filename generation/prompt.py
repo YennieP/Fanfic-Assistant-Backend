@@ -234,10 +234,11 @@ def _build_user(scene_input: dict, output_language: str = 'zh') -> str:
             'intent':     'Writing intent',
             'restrict':   '[RESTRICTIONS FOR THIS SCENE]',
         }
+        # 英文按单词计，与写作台输出栏的英文计数（数单词）一致。
         length_map = {
-            'short':  'Short (under 300 chars)',
-            'medium': 'Medium (300–800 chars)',
-            'long':   'Long (800+ chars)',
+            'short':  'Short (under 300 words)',
+            'medium': 'Medium (300–800 words)',
+            'long':   'Long (800+ words)',
         }
     else:
         labels = {
