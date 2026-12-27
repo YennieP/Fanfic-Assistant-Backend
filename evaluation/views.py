@@ -14,7 +14,7 @@ from generation.requirements import DIM_CHARACTER
 from logs.decorators import log_llm_call
 from logs.models import LlmCallLog
 from .judging import JudgeOutputInvalid, parse_judge_output
-from .models import ConsistencyScore
+from .models import ConsistencyScore, EvaluationFeedback
 from .plan import (
     EvaluationRejected,
     build_legacy_plan,
@@ -292,3 +292,152 @@ class RateView(APIView):
             'llm_score': score_obj.score,
             'final_score': score_obj.final_score,
         })
+
+
+def _parse_rating(raw) -> int | None:
+    """0-10 的整数分；接受 JSON 整数、整数值的浮点数和纯数字字符串，其余返回 None。"""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, float) and raw.is_integer():
+        value = int(raw)
+    elif isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+        value = int(raw.strip())
+    else:
+        return None
+    return value if 0 <= value <= 10 else None
+
+
+def _own_evaluation(request, pk):
+    """只取当前用户自己的评估；别人的评估与不存在一样返回 404，不泄露是否存在。"""
+    return ConsistencyScore.objects.filter(id=pk, user=request.user).first()
+
+
+class OverallRatingView(APIView):
+    """
+    PATCH /api/evaluation/score/<uuid:pk>/overall-rating/
+
+    作者对整段的人工评分（EVAL-007 方案 §7.3），写入 overall_user_rating。
+    只接受 EVAL-007 新记录：旧记录没有总分，整体分无从合成，继续用 rate 接口。
+    作者评分不改写模型的分数与封顶；final_score 按 §7.2 第 1 个分支计算。
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if 'overall_user_rating' not in request.data:
+            return _error('missing_overall_user_rating', '缺少 overallUserRating 参数', 400)
+        rating = _parse_rating(request.data.get('overall_user_rating'))
+        if rating is None:
+            return _error('invalid_overall_user_rating', 'overallUserRating 必须为 0-10 整数', 400)
+
+        evaluation = _own_evaluation(request, pk)
+        if evaluation is None:
+            return _error('evaluation_not_found', '评估记录不存在', 404)
+        if evaluation.schema_version is None:
+            return _error(
+                'legacy_evaluation_record',
+                '这是旧版评估记录，没有总分，请用旧的评分接口',
+                409,
+            )
+
+        evaluation.overall_user_rating = rating
+        evaluation.overall_user_rated_at = timezone.now()
+        evaluation.save(update_fields=['overall_user_rating', 'overall_user_rated_at'])
+        return Response({
+            'evaluation_id': str(evaluation.id),
+            'overall_user_rating': evaluation.overall_user_rating,
+            'overall_user_rated_at': evaluation.overall_user_rated_at,
+            'total_score': evaluation.total_score,
+            'final_score': evaluation.final_score,
+        })
+
+
+FEEDBACK_VERDICTS = ('correct', 'incorrect')
+_FEEDBACK_REQ_MAX_LENGTH = EvaluationFeedback._meta.get_field('req').max_length
+
+
+def _feedback_payload(evaluation) -> dict:
+    return {
+        'evaluation_id': str(evaluation.id),
+        'feedback': [
+            {
+                'dimension': item.dimension,
+                'req': item.req,
+                'verdict': item.verdict,
+                'updated_at': item.updated_at,
+            }
+            for item in evaluation.feedback.order_by('dimension', 'req')
+        ],
+    }
+
+
+class FeedbackView(APIView):
+    """
+    GET /api/evaluation/score/<uuid:pk>/feedback/
+    PUT /api/evaluation/score/<uuid:pk>/feedback/
+
+    作者对那一次评分模型输出的“判对 / 判错”（EVAL-007 方案 §7.3）。
+    - dimension 必须是这条评估里出现过的分项；req 为空字符串表示整个分项，
+      否则必须是该分项下交给评分模型判定过的要求编号。
+    - 同一 (evaluation, dimension, req) 只有一条，写入用数据库 upsert，连点或多标签页
+      同时提交不会产生重复，后写入的判定生效。
+    - 作者判定不改写模型分数与封顶；重新评估是另一条评估，旧反馈留在旧评估上。
+    两个方法都返回这条评估当前的全部反馈。
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        evaluation = _own_evaluation(request, pk)
+        if evaluation is None:
+            return _error('evaluation_not_found', '评估记录不存在', 404)
+        return Response(_feedback_payload(evaluation))
+
+    def put(self, request, pk):
+        dimension = request.data.get('dimension')
+        req = request.data.get('req', '')
+        verdict = request.data.get('verdict')
+        if req is None:
+            req = ''
+        if not isinstance(dimension, str) or not dimension:
+            return _error('invalid_feedback', 'dimension 必须是分项代码', 400)
+        if not isinstance(req, str) or len(req) > _FEEDBACK_REQ_MAX_LENGTH:
+            return _error('invalid_feedback', 'req 必须是要求编号或空字符串', 400)
+        if verdict not in FEEDBACK_VERDICTS:
+            return _error('invalid_feedback', 'verdict 必须是 correct 或 incorrect', 400)
+
+        evaluation = _own_evaluation(request, pk)
+        if evaluation is None:
+            return _error('evaluation_not_found', '评估记录不存在', 404)
+        if evaluation.schema_version is None:
+            return _error('legacy_evaluation_record', '这是旧版评估记录，没有分项，不能标记判对或判错', 409)
+
+        dimensions = {
+            entry.get('dimension')
+            for entry in evaluation.dimensions or []
+            if isinstance(entry, dict)
+        }
+        if dimension not in dimensions:
+            return _error('feedback_target_not_found', '这条评估里没有这个分项', 400)
+        if req:
+            judged = {
+                entry.get('rid')
+                for entry in evaluation.requirements or []
+                if isinstance(entry, dict)
+                and entry.get('dimension') == dimension
+                and entry.get('judge')
+            }
+            if req not in judged:
+                return _error('feedback_target_not_found', '这个分项里没有这条要求', 400)
+
+        now = timezone.now()
+        EvaluationFeedback.objects.bulk_create(
+            [EvaluationFeedback(
+                evaluation=evaluation, dimension=dimension, req=req, verdict=verdict,
+                created_at=now, updated_at=now,
+            )],
+            update_conflicts=True,
+            unique_fields=['evaluation', 'dimension', 'req'],
+            update_fields=['verdict', 'updated_at'],
+        )
+        return Response(_feedback_payload(evaluation))

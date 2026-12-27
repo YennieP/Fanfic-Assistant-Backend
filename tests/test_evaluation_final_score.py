@@ -18,6 +18,12 @@ def _record(**fields):
 @pytest.mark.parametrize('fields,expected', [
     # 1. 作者整体分与总分
     (dict(schema_version=1, overall_user_rating=9, total_score=7.3, score=6), 8.5),
+    # 百分位为 5 时四舍五入（与总分一致），不用 round 的银行家舍入
+    (dict(schema_version=1, overall_user_rating=9, total_score=6.5, score=6), 8.3),
+    (dict(schema_version=1, overall_user_rating=8, total_score=7.5, score=7), 7.9),
+    (dict(schema_version=1, overall_user_rating=0, total_score=0.5, score=1), 0.2),
+    (dict(schema_version=1, overall_user_rating=9, total_score=3.0, score=8), 7.2),
+    (dict(schema_version=1, overall_user_rating=10, total_score=10.0, score=10), 10.0),
     # 1'. 作者打了整体分但没有总分
     (dict(schema_version=1, overall_user_rating=9, total_score=None, score=None, user_rating=8), None),
     # 2. 旧口径作者评分 + 有效角色分（旧记录，或旧前端产生的新记录）
