@@ -409,4 +409,3 @@ def test_feedback_and_rating_on_a_real_evaluation(api_client, make_user_with_key
     record = ConsistencyScore.objects.get(id=evaluation_id)
     assert record.generated_text == TEXT
     assert record.feedback.count() == 1
-
