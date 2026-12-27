@@ -100,6 +100,7 @@ Windows：
 ## 关键运行边界
 
 - `POST /api/generate/stream/` 返回 `text/event-stream`，事件类型包括 `chunk`、`done` 和 `error`；错误事件使用机器可读 `code`。
+- `done` 事件带 `receipt`（EVAL-007）：后端签名的回执字符串，记录这次生成实际用到的角色、AU、关系、规范化后的场景、输出语言、服务商与模型、要求清单指纹和正文指纹，供评估时核对。签名 salt 固定为 `evaluation-receipt`，有效期 7 天，只防篡改、不加密，不写数据库。签发失败时 `receipt` 为 `null`，生成照常结束。客户端原样保存、原样回传，不需要解析。
 - Anthropic 写作流式输出上限为 4000 token（与 Gemini、Groq、Cerebras 一致）。正文发完后读取 `stop_reason`：`max_tokens` 以 SSE `error` 的 `generation_truncated` 结束，`refusal` 以 `generation_failed` 结束，两者都不发 `done`、不重试，已发出的 chunk 保留，`LlmCallLog` 记为 error；缺失的结束原因按未知放行。Groq、Cerebras、OpenRouter 的流式生成目前还不读 `finish_reason`，截断时仍会照常发 `done`，后续跟进见跨系统 ToDo。
 - `POST /api/generate/stream/` 与 `POST /api/examples/articles/{article_id}/segment/` 接受可选 `providerOverride`。未提供时继续使用当前 active provider；提供时只使用当前用户为该 catalog-enabled provider 保存的 Key，且只对本次请求生效，不读取其他用户的 Key、不修改 active provider。未知、已下线或未保存 Key 的 provider 会在外部调用前 fail closed。
 - 代码 catalog 固定配置 Gemini `gemini-3.5-flash-lite` 与 Groq `openai/gpt-oss-120b`。2026-10-15 的旧 Gemini 2.5/Groq 验证记录是历史证据，不代表新固定型号、当前凭据或项目额度已验收；本轮模型策略仍须独立复审、合入和生产验收。Anthropic `claude-sonnet-4-6` 因尚无有效 Key、Cerebras `gpt-oss-120b` 因当前账户没有可用额度，暂时由 provider catalog 禁用；OpenRouter `google/gemma-4-31b-it:free` 继续因免费上游连续跨日 429 保持禁用。三个 provider 的集成、模型定义、已保存 Key 与验证历史均保留，恢复前分别需要新的真实验证与标准切割证据；不会动态路由到未披露模型或自动改用付费模型。独立的 `openrouter-model-monitor` 定时/手动 workflow 仍使用无 Key 公开目录检查该模型存在、文本价格为零且支持 `response_format`，为后续恢复提供信号；它不在普通 push/PR 上运行。

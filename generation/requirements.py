@@ -381,6 +381,12 @@ def build_scene_requirement_list(scene_input: dict, output_language: str = 'zh')
 
 _SCENE_LIST_FIELDS = ('characters', 'secondary_characters')
 
+# 要求清单读取的全部场景字段（回执按它规范化场景，评估时据此重建同一份清单）。
+SCENE_FIELDS = (
+    'location', 'characters', 'secondary_characters', 'time', 'tone', 'perspective',
+    'scene_role', 'target_state', 'desired_length', 'intent', 'scene_restrictions',
+)
+
 _SCENE_TEXT_LABELS = {
     'location': '地点',
     'characters': '主要在场角色',
