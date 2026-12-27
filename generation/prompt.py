@@ -1,8 +1,26 @@
+"""生成提示词。
+
+提示词由 ``generation.requirements`` 的要求清单渲染：读哪些字段、截断到第几条只在清单里决定，
+评分端拿到的是同一份清单（EVAL-007 §3）。角色名、作品名、AU 名只用于识别，不是要求，
+仍从角色卡/AU 直接读取。改动本文件的输出必须同时更新快照测试 tests/test_generation_prompt_snapshot.py。
+"""
+
 from characters.effective_context import (
     EffectiveCharacterContext,
     compose_effective_character_context,
 )
 from characters.models import BaseCard, AUMod
+
+from .requirements import (
+    SOURCE_AU,
+    SOURCE_CARD,
+    SOURCE_SCENE,
+    SOURCE_SYSTEM,
+    RequirementList,
+    build_requirement_list,
+    build_scene_requirement_list,
+    relationship_source,
+)
 
 
 def build_prompt(
@@ -23,25 +41,50 @@ def build_prompt(
     effective_context 由 characters.effective_context 统一解析；为空时仅合成
     BaseCard 与 AU Mod，方便不经过 API view 的调用方保持兼容。
     """
-    context = effective_context or compose_effective_character_context(character, au_mod)
-    system = _build_system(character, au_mod, context, style_fragments, output_language)
-    user = _build_user(scene_input, output_language)
+    system, user, _ = build_prompt_with_requirements(
+        character, au_mod, scene_input, style_fragments,
+        output_language=output_language,
+        effective_context=effective_context,
+    )
     return system, user
 
 
-def _build_system(
+def build_prompt_with_requirements(
     character: BaseCard,
     au_mod: AUMod | None,
-    effective_context: EffectiveCharacterContext,
+    scene_input: dict,
     style_fragments: list | None = None,
     output_language: str = 'zh',
+    effective_context: EffectiveCharacterContext | None = None,
+) -> tuple[str, str, RequirementList]:
+    """返回 (system_prompt, user_prompt, 要求清单)；两段提示词都由这份清单渲染。"""
+    context = effective_context or compose_effective_character_context(character, au_mod)
+    requirements = build_requirement_list(
+        character, au_mod, context, scene_input, output_language,
+    )
+    system = _render_system(character, au_mod, requirements, style_fragments)
+    user = _render_user(requirements)
+    return system, user, requirements
+
+
+def _build_user(scene_input: dict, output_language: str = 'zh') -> str:
+    """只渲染用户提示词（保留给只关心场景部分的调用方与测试）。"""
+    return _render_user(build_scene_requirement_list(scene_input, output_language))
+
+
+def _contents(items) -> list:
+    return [item.values['content'] for item in items]
+
+
+def _render_system(
+    character: BaseCard,
+    au_mod: AUMod | None,
+    requirements: RequirementList,
+    style_fragments: list | None = None,
 ) -> str:
-    if character.gender and character.gender != 'other':
-        pronoun = character.gender
-    elif character.gender == 'other':
-        pronoun = character.gender_pronoun or ''
-    else:
-        pronoun = ''
+    output_language = requirements.output_language
+    pronoun_req = requirements.first(SOURCE_SYSTEM, 'pronoun')
+    pronoun = pronoun_req.values['pronoun'] if pronoun_req else ''
 
     pronoun_instruction = (
         f'全文统一使用「{pronoun}」称呼{character.name}，不得使用其他人称代词。'
@@ -68,99 +111,91 @@ def _build_system(
         f'角色名：{character.name}',
     ]
 
-    if pronoun:
-        if character.gender == 'other' and character.gender_type:
-            lines.append(f'性别：{character.gender_type}（代词：{pronoun}）')
+    if pronoun_req:
+        gender_type = pronoun_req.values['gender_type']
+        if gender_type:
+            lines.append(f'性别：{gender_type}（代词：{pronoun}）')
         else:
             lines.append(f'性别代词：{pronoun}')
 
     if character.fandom:
         lines.append(f'来源：{character.fandom}')
-    if character.mbti:
-        lines.append(f'MBTI：{character.mbti}')
-        if character.mbti_notes:
-            lines.append(f'MBTI说明：{character.mbti_notes}')
+    mbti = requirements.first(SOURCE_CARD, 'mbti')
+    if mbti:
+        lines.append(f'MBTI：{mbti.values["mbti"]}')
+        if 'notes' in mbti.values:
+            lines.append(f'MBTI说明：{mbti.values["notes"]}')
 
-    labels = effective_context.quick_labels
+    labels = requirements.fields_from((SOURCE_CARD, SOURCE_AU), 'quick_labels')
     if labels:
-        lines.append(f'性格标签：{"、".join(item.content for item in labels)}')
+        lines.append(f'性格标签：{"、".join(_contents(labels))}')
 
-    if character.core_values:
-        lines.append(f'核心价值观：{"、".join(v["content"] for v in character.core_values)}')
-    if character.core_fears:
-        lines.append(f'核心恐惧：{"、".join(f["content"] for f in character.core_fears)}')
+    core_values = requirements.select(SOURCE_CARD, 'core_values')
+    if core_values:
+        lines.append(f'核心价值观：{"、".join(_contents(core_values))}')
+    core_fears = requirements.select(SOURCE_CARD, 'core_fears')
+    if core_fears:
+        lines.append(f'核心恐惧：{"、".join(_contents(core_fears))}')
 
-    # ── 新增：形成性经历 ────────────────────────────────────────────────────
-    # 决定角色对特定情境的隐性反应（如有被背叛经历的角色对陌生人不应立刻全然信任）
-    if character.key_experiences:
+    # 形成性经历：决定角色对特定情境的隐性反应
+    experiences = requirements.select(SOURCE_CARD, 'key_experiences')
+    if experiences:
         lines.append('\n【形成性经历】')
-        for exp in character.key_experiences:
-            lines.append(f'  · {exp["content"]}')
-    # ── 新增结束 ────────────────────────────────────────────────────────────
+        for item in experiences:
+            lines.append(f'  · {item.values["content"]}')
 
-    patterns = character.behavioral_patterns or []
-    if patterns:
+    # 标题只看角色卡是否填过行为模式（与条目是否完整无关），保持既有提示词形态。
+    if character.behavioral_patterns:
         lines.append('\n【行为模式】')
-        for p in patterns[:5]:
-            trigger = p.get('trigger', {})
-            resp = p.get('response', {})
-            t = trigger.get('immediate', '')
-            r_now = resp.get('immediate', '')
-            r_int = resp.get('internal', '')
-            if t and r_now:
-                entry = f'触发：{t} → 当下：{r_now}'
-                if r_int:
-                    entry += f'（内心：{r_int}）'
-                lines.append(f'  · {entry}')
+        for item in requirements.select(SOURCE_CARD, 'behavioral_patterns'):
+            if not item.injected:
+                continue
+            entry = f'触发：{item.values["trigger"]} → 当下：{item.values["response"]}'
+            if 'internal' in item.values:
+                entry += f'（内心：{item.values["internal"]}）'
+            lines.append(f'  · {entry}')
 
-    forbidden_behaviors = effective_context.forbidden_behaviors
+    forbidden_behaviors = requirements.fields_from((SOURCE_CARD, SOURCE_AU), 'forbidden_behaviors')
     if forbidden_behaviors:
         lines.append('\n【人设红线（绝对不能违反）】')
         for item in forbidden_behaviors:
-            lines.append(f'  ✕ {item.content}')
+            lines.append(f'  ✕ {item.values["content"]}')
 
-    if character.default_state:
-        lines.append(f'\n日常基调：{character.default_state}')
-    if character.emotion_expression_style:
-        lines.append(f'情绪表达：{character.emotion_expression_style}')
+    default_state = requirements.first(SOURCE_CARD, 'default_state')
+    if default_state:
+        lines.append(f'\n日常基调：{default_state.values["content"]}')
+    emotion = requirements.first(SOURCE_CARD, 'emotion_expression_style')
+    if emotion:
+        lines.append(f'情绪表达：{emotion.values["content"]}')
 
-    # ── 新增：台词风格标签 ──────────────────────────────────────────────────
-    # 放在情绪表达之后，作为言语层面的补充约束
-    # 用标签形式而非规则描述：标签直接来自作者归纳，比规则更准确
-    speech_tags = character.speech_style_custom_tags or {}
-    scene_tags = speech_tags.get('sceneType') or speech_tags.get('scene_type') or []
-    target_tags = speech_tags.get('targetType') or speech_tags.get('target_type') or []
+    # 台词风格标签：放在情绪表达之后，作为言语层面的补充约束
+    scene_tags = requirements.first(SOURCE_CARD, 'speech_scene_tags')
+    target_tags = requirements.first(SOURCE_CARD, 'speech_target_tags')
     if scene_tags or target_tags:
         lines.append('\n【台词风格标签】')
         if scene_tags:
-            lines.append(f'  场景类型惯用风格：{"、".join(scene_tags)}')
+            lines.append(f'  场景类型惯用风格：{"、".join(scene_tags.values["tags"])}')
         if target_tags:
-            lines.append(f'  对象类型惯用风格：{"、".join(target_tags)}')
-    # ── 新增结束 ────────────────────────────────────────────────────────────
+            lines.append(f'  对象类型惯用风格：{"、".join(target_tags.values["tags"])}')
 
     if au_mod:
         lines.append(f'\n【AU设定：{au_mod.au_name}】')
-        if au_mod.setting:
-            lines.append(f'世界观：{au_mod.setting}')
-        if au_mod.role_title:
-            lines.append(f'身份：{au_mod.role_title}')
-        if au_mod.role_age:
-            lines.append(f'年龄：{au_mod.role_age}')
-        if au_mod.role_current_situation:
-            lines.append(f'当前处境：{au_mod.role_current_situation}')
+        for field_name, label in (
+            ('setting', '世界观'),
+            ('role_title', '身份'),
+            ('role_age', '年龄'),
+            ('role_current_situation', '当前处境'),
+        ):
+            item = requirements.first(SOURCE_AU, field_name)
+            if item:
+                lines.append(f'{label}：{item.values["content"]}')
 
-    # ── Scaffold: 关系实体注入（phase1.md §9）──────────────────────────────
-    # 空的关系上下文不产生空标题。
+    # 关系实体注入（phase1.md §9）：没有任何条目的关系不产生空标题。
     # 注入位置：AU设定之后、风格示例之前
     visible_relationships = [
-        relationship
-        for relationship in effective_context.relationships
-        if (
-            relationship.overall_tone
-            or relationship.quick_labels
-            or relationship.forbidden_behaviors
-            or relationship.nicknames_for_others
-        )
+        source
+        for source in map(relationship_source, requirements.relationship_order)
+        if any(item.source == source for item in requirements.items)
     ]
     if visible_relationships:
         lines.append('\n【激活的关系设定】')
@@ -169,27 +204,29 @@ def _build_system(
                 '以下关系按优先级从高到低排列；若要求无法同时满足，'
                 '优先遵守靠前关系，并保留其余不冲突信息。'
             )
-        for priority, relationship in enumerate(visible_relationships, 1):
+        for priority, source in enumerate(visible_relationships, 1):
             if len(visible_relationships) > 1:
                 lines.append(f'\n关系优先级 {priority}：')
-            if relationship.overall_tone:
-                lines.append(f'关系基调：{relationship.overall_tone}')
+            tone = requirements.first(source, 'overall_tone')
+            if tone:
+                lines.append(f'关系基调：{tone.values["content"]}')
 
             # 该角色在此关系中的性格切面
-            if relationship.quick_labels:
-                label_str = '、'.join(item.content for item in relationship.quick_labels)
+            relationship_labels = requirements.select(source, 'quick_labels')
+            if relationship_labels:
+                label_str = '、'.join(_contents(relationship_labels))
                 lines.append(f'{character.name} 在此关系中：{label_str}')
 
             # 关系专属红线
-            if relationship.forbidden_behaviors:
+            relationship_forbidden = requirements.select(source, 'forbidden_behaviors')
+            if relationship_forbidden:
                 lines.append('关系专属红线：')
-                for item in relationship.forbidden_behaviors:
-                    lines.append(f'  ✕ {item.content}')
+                for item in relationship_forbidden:
+                    lines.append(f'  ✕ {item.values["content"]}')
 
             # 称呼规则
-            for calls, names in relationship.nicknames_for_others:
-                lines.append(f'称呼 {calls} 为：{"、".join(names)}')
-    # ── 关系注入结束 ────────────────────────────────────────────────────────
+            for item in requirements.select(source, 'nicknames_for_others'):
+                lines.append(f'称呼 {item.values["calls"]} 为：{"、".join(item.values["as"])}')
 
     # ── Phase 2：风格示例注入 ────────────────────────────────────────────────
     if style_fragments:
@@ -218,7 +255,8 @@ def _build_system(
     return '\n'.join(lines)
 
 
-def _build_user(scene_input: dict, output_language: str = 'zh') -> str:
+def _render_user(requirements: RequirementList) -> str:
+    output_language = requirements.output_language
     if output_language == 'en':
         labels = {
             'intro':      'Please write based on the following scene:',
@@ -263,37 +301,33 @@ def _build_user(scene_input: dict, output_language: str = 'zh') -> str:
 
     lines = [labels['intro'], '']
 
-    if scene_input.get('location'):
-        lines.append(f'{labels["location"]}：{scene_input["location"]}')
+    def scene_value(field_name: str):
+        item = requirements.first(SOURCE_SCENE, field_name)
+        return item.values['value'] if item else None
 
-    chars = scene_input.get('characters', [])
-    if chars:
+    if (location := scene_value('location')) is not None:
+        lines.append(f'{labels["location"]}：{location}')
+    if (chars := scene_value('characters')) is not None:
         lines.append(f'{labels["chars"]}：{", ".join(chars)}')
-
-    secondary = scene_input.get('secondary_characters', [])
-    if secondary:
+    if (secondary := scene_value('secondary_characters')) is not None:
         lines.append(f'{labels["secondary"]}：{", ".join(secondary)}')
 
-    if scene_input.get('time'):
-        lines.append(f'{labels["time"]}：{scene_input["time"]}')
-    if scene_input.get('tone'):
-        lines.append(f'{labels["tone"]}：{scene_input["tone"]}')
-    if scene_input.get('perspective'):
-        lines.append(f'{labels["perspective"]}：{scene_input["perspective"]}')
+    for field_name, label_key in (
+        ('time', 'time'),
+        ('tone', 'tone'),
+        ('perspective', 'perspective'),
+        ('scene_role', 'scene_role'),
+        ('target_state', 'target'),
+    ):
+        if (value := scene_value(field_name)) is not None:
+            lines.append(f'{labels[label_key]}：{value}')
+    if (tier := scene_value('desired_length')) is not None:
+        lines.append(f'{labels["length"]}：{length_map[tier]}')
 
-    if scene_input.get('scene_role'):
-        lines.append(f'{labels["scene_role"]}：{scene_input["scene_role"]}')
-    if scene_input.get('target_state'):
-        lines.append(f'{labels["target"]}：{scene_input["target_state"]}')
-    if scene_input.get('desired_length'):
-        label = length_map.get(scene_input['desired_length'], '')
-        if label:
-            lines.append(f'{labels["length"]}：{label}')
+    if (intent := scene_value('intent')) is not None:
+        lines.append(f'\n{labels["intent"]}：{intent}')
 
-    if scene_input.get('intent'):
-        lines.append(f'\n{labels["intent"]}：{scene_input["intent"]}')
-
-    if scene_input.get('scene_restrictions'):
-        lines.append(f'\n{labels["restrict"]}\n{scene_input["scene_restrictions"]}')
+    if (restrictions := scene_value('scene_restrictions')) is not None:
+        lines.append(f'\n{labels["restrict"]}\n{restrictions}')
 
     return '\n'.join(lines)
