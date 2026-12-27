@@ -18,6 +18,37 @@ logger = logging.getLogger(__name__)
 # 529 = Anthropic 特有过载状态，官方建议短暂等待后重试
 _RETRYABLE_STATUS = {500, 529}
 
+# 写作流式生成的输出上限，与 Gemini / Groq / Cerebras 一致。
+# 按实际输出计费，上限本身不增加成本；碰到上限时由 stop_reason 报“未完成”。
+_STREAM_MAX_TOKENS = 4000
+
+
+def _require_complete_stream(final, model: str) -> None:
+    """正文已全部输出后检查结束原因：截断和拒答不能当作完整正文。
+
+    end_turn / stop_sequence 是正常结束；缺失的结束原因按未知放行（与 Gemini 一致）。
+    日志只记结束原因和 token 数，不记正文。
+    """
+    stop_reason = getattr(final, 'stop_reason', None)
+    if stop_reason not in ('max_tokens', 'refusal'):
+        return
+    usage = getattr(final, 'usage', None)
+    logger.warning(
+        'Anthropic stream stopped early stop_reason=%s model=%s output_tokens=%s max_tokens=%d',
+        stop_reason, model, getattr(usage, 'output_tokens', None), _STREAM_MAX_TOKENS,
+    )
+    if stop_reason == 'max_tokens':
+        raise ProviderError(
+            'Anthropic 输出达到长度上限，正文未完成',
+            code='generation_truncated',
+            http_status=500,
+        )
+    raise ProviderError(
+        'Anthropic 未返回完整可用的正文，请调整请求后重试',
+        code='generation_failed',
+        http_status=500,
+    )
+
 
 class AnthropicProvider(BaseProvider):
     MODEL = get_provider_definition('anthropic').model
@@ -38,7 +69,7 @@ class AnthropicProvider(BaseProvider):
             try:
                 with client.messages.stream(
                     model=self.MODEL,
-                    max_tokens=2000,
+                    max_tokens=_STREAM_MAX_TOKENS,
                     system=system_prompt,
                     messages=[{'role': 'user', 'content': user_prompt}],
                 ) as s:
@@ -47,6 +78,7 @@ class AnthropicProvider(BaseProvider):
                         yield text
                     final = s.get_final_message()
 
+                _require_complete_stream(final, self.MODEL)
                 yield UsageInfo(
                     model=self.MODEL,
                     prompt_tokens=final.usage.input_tokens,
