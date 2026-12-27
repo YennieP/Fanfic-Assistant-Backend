@@ -23,7 +23,7 @@ def _requirements(specs, language='zh'):
     return builder.build(language, ())
 
 
-def _plan(specs, *, language='zh', au_deleted=False, unavailable=None, language_known=True):
+def _plan(specs, *, language='zh', au_deleted=False, unavailable=None, language_known=True, deleted=None):
     requirements = _requirements(specs, language)
     items = _plan_items(
         requirements, states=None, patterns_reordered=False, au_deleted=au_deleted,
@@ -34,7 +34,7 @@ def _plan(specs, *, language='zh', au_deleted=False, unavailable=None, language_
         requirements=requirements, items=items, relationship_ids=[],
         output_language=language, language_known=language_known, scene={},
         generation_provider='gemini', generation_model='m',
-        unavailable=unavailable or {},
+        unavailable=unavailable or {}, deleted=deleted or [],
     )
 
 
@@ -212,3 +212,49 @@ def test_length_not_applicable_or_unknown_language():
     assert length_check(plan, TEXT)['reason'] == 'no_language'
     zh = length_check(_plan([('scene', 'desired_length', 'length', 'short')]), TEXT)
     assert (zh['unit'], zh['count'], zh['result']) == ('chars', count_output(TEXT, 'zh'), 'within')
+
+
+def test_dimension_emptied_after_generation_is_not_evaluated_not_not_applicable():
+    deleted = [
+        {'source': 'relationship:r1', 'field': 'overall_tone', 'dimension': 'relationship'},
+        {'source': 'card', 'field': 'forbidden_behaviors', 'dimension': 'red_lines'},
+    ]
+    plan = _plan([(*CHAR, 'a')], deleted=deleted)
+    result = score_evaluation(plan, _answers(P1='met'), TEXT)
+    for name in ('relationship', 'red_lines'):
+        assert _dimension(result, name)['status'] == 'not_evaluated'
+        assert _dimension(result, name)['reason'] == 'deleted_after_generation'
+    # 没被删的空分项仍是不适用；有剩余条目的分项照常打分，总分不变
+    assert _dimension(result, 'scene')['status'] == 'not_applicable'
+    assert _dimension(result, 'character')['score'] == 10
+    assert result['total_score'] == 10.0
+    assert compose_reasoning(result) == '总分 10.0；角色言行 10 分（基于 1/1 条）；关系互动未评估'
+
+
+def test_partially_deleted_dimension_is_still_scored():
+    deleted = [{'source': 'card', 'field': 'quick_labels', 'dimension': 'character'}]
+    plan = _plan([(*CHAR, 'a')], deleted=deleted)
+    result = score_evaluation(plan, _answers(P1='met'), TEXT)
+    assert _dimension(result, 'character')['status'] == 'scored'
+
+
+def test_reasoning_names_the_requirement_and_the_model_note():
+    long_text = '一个非常非常长的' * 10
+    plan = _plan([
+        (*CHAR, '冷静'),
+        (*CHAR, long_text),
+        ('card', 'forbidden_behaviors', 'red_lines', '迁怒  无辜'),
+        ('card', 'forbidden_behaviors', 'red_lines', '背叛'),
+    ])
+    result = score_evaluation(plan, _answers(
+        P1=('deviated', ['我不会走'], '语气\n太急'),
+        P2=('missing', ['他把门关上']),
+        F1=('violated', ['她背叛了同伴'], '迁怒'),
+        F2=('violated', ['编造的引文']),
+    ), TEXT)
+    reasoning = compose_reasoning(result)
+    assert '偏离 P1「冷静」（语气 太急）' in reasoning
+    assert f'未完成 P2「{long_text[:40]}…」' in reasoning
+    assert '违反红线 F1「迁怒 无辜」（迁怒）' in reasoning
+    assert '可能违反红线 F2「背叛」（引文未核实）' in reasoning
+    assert reasoning.startswith('总分 0.0（因红线 F1 封顶）')
