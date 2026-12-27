@@ -322,3 +322,23 @@ def build_effective_character_context(
             resolved_relationship_ids,
         ),
     )
+
+
+def build_effective_character_context_in_order(
+    character: BaseCard,
+    au_mod: AUMod | None,
+    ordered_relationship_ids: object,
+) -> EffectiveCharacterContext:
+    """按给定顺序合成关系（EVAL-007 评估按回执重建生成时的有效上下文）。
+
+    与 build_effective_character_context 的区别：不按参与人数重新排序。生成后关系人数
+    可能因删除角色卡而变化，重排会改变去重结果，评估必须沿用生成时的顺序。
+    已删除、不属于当前用户或角色已不是成员的关系直接略过。
+    """
+    order = {
+        relationship_id: index
+        for index, relationship_id in enumerate(_valid_relationship_ids(ordered_relationship_ids))
+    }
+    layers = _relationship_layers(character, list(order), list(order))
+    layers.sort(key=lambda layer: order[layer.relationship.id])
+    return compose_effective_character_context(character, au_mod, layers)

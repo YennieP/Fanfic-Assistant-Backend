@@ -1,4 +1,5 @@
 """一致性评估 API 的关系上下文契约测试。"""
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -11,11 +12,27 @@ from tests.factories import BaseCardFactory
 from tests.fakes import FakeProvider
 
 
+def judge_json(*items, uncertainties=()):
+    """评分模型的逐条核对输出（EVAL-007）。items 为 (编号, 状态[, 引文列表[, 说明]])。"""
+    return json.dumps({
+        'items': [
+            {
+                'id': entry[0],
+                'status': entry[1],
+                'quotes': list(entry[2]) if len(entry) > 2 else [],
+                'note': entry[3] if len(entry) > 3 else '',
+            }
+            for entry in items
+        ],
+        'uncertainties': [{'id': rid, 'note': note} for rid, note in uncertainties],
+    }, ensure_ascii=False)
+
+
 class CapturingProvider(FakeProvider):
     MODEL = 'fake'
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, complete_text=None):
+        super().__init__(complete_text=complete_text or judge_json(('P1', 'met')))
         self.calls = []
 
     def complete(self, system_prompt, user_prompt, *, options):
@@ -159,7 +176,7 @@ def test_evaluation_invalid_judge_result_uses_standard_error_contract(
     )
 
     user = make_user_with_key(provider='gemini')
-    character = BaseCardFactory(owner=user)
+    character = BaseCardFactory(owner=user, quick_labels=[{'id': 'q1', 'content': '冷静'}])
     generation_log = _generation_log(user)
     api_client.force_authenticate(user=user)
 
@@ -292,7 +309,9 @@ def test_evaluation_injects_owned_relationship_context(
     )
 
     user = make_user_with_key(provider='gemini')
-    character = BaseCardFactory(owner=user, name='陈默')
+    character = BaseCardFactory(
+        owner=user, name='陈默', quick_labels=[{'id': 'q1', 'content': '冷静'}],
+    )
     generation_log = _generation_log(user)
     api_client.force_authenticate(user=user)
 
@@ -348,14 +367,14 @@ def test_evaluation_injects_owned_relationship_context(
     )
 
     assert response.status_code == 200
-    assert response.data['score'] == 8
+    assert response.data['score'] == 10
     assert len(provider.calls) == 1
 
     user_prompt = provider.calls[0]['user_prompt']
-    assert '关系基调：彼此信任但交流克制' in user_prompt
-    assert '陈默 在此关系中：保护欲强' in user_prompt
-    assert '关系专属红线：' in user_prompt
-    assert '✕ 公开羞辱对方' in user_prompt
+    assert '（关系 1）关系基调：彼此信任但交流克制' in user_prompt
+    assert '（关系 1）在此关系中的性格切面：保护欲强' in user_prompt
+    assert '（关系 1）关系专属红线：公开羞辱对方' in user_prompt
+    assert f'关系 1 的参与者：陈默、{partner.name}' in user_prompt
     assert '用户明确排除的同级关系' not in user_prompt
     assert '不应进入评估' not in user_prompt
     assert '不应泄露的其他用户关系' not in user_prompt
@@ -375,7 +394,9 @@ def test_evaluation_without_relationship_ids_keeps_relationship_section_absent(
     )
 
     user = make_user_with_key(provider='gemini')
-    character = BaseCardFactory(owner=user, name='陈默')
+    character = BaseCardFactory(
+        owner=user, name='陈默', quick_labels=[{'id': 'q1', 'content': '冷静'}],
+    )
     generation_log = _generation_log(user)
     api_client.force_authenticate(user=user)
 
@@ -383,4 +404,8 @@ def test_evaluation_without_relationship_ids_keeps_relationship_section_absent(
 
     assert response.status_code == 200
     assert len(provider.calls) == 1
-    assert '生成时激活的关系设定' not in provider.calls[0]['user_prompt']
+    assert '［关系互动］' not in provider.calls[0]['user_prompt']
+    relationship_dimension = next(
+        d for d in response.data['dimensions'] if d['dimension'] == 'relationship'
+    )
+    assert relationship_dimension['status'] == 'not_applicable'

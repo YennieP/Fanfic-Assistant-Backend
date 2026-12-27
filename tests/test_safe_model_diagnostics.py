@@ -12,7 +12,7 @@ import httpx2
 import pytest
 
 from evaluation.models import ConsistencyScore
-from evaluation.views import _parse_judge_response
+from evaluation.judging import JudgeOutputInvalid, parse_judge_output
 from examples.llm_pipeline import infer_tags
 from generation.providers.base import CompletionOptions, ProviderError
 from generation.providers.gemini import GeminiProvider
@@ -58,7 +58,7 @@ def test_valid_inference_logs_no_model_tags_or_prompt(user_factory):
 @pytest.mark.django_db
 @pytest.mark.parametrize('raw', ['broken '+OUTPUT+' '+KEY, None, '', '  '])
 def test_invalid_judge_output_logs_metadata_only(api_client,user_factory,monkeypatch,raw):
-    user=user_factory();card=BaseCardFactory(owner=user)
+    user=user_factory();card=BaseCardFactory(owner=user,quick_labels=[{'id':'q1','content':'冷静'}])
     generation=LlmCallLog.objects.create(user=user,generation_id=uuid.uuid4(),feature='character_generate',model='synthetic',latency_ms=1,status='success')
     provider=FakeProvider(api_key=KEY,complete_text=raw)
     monkeypatch.setattr('evaluation.views.resolve_active_provider',lambda actor:SimpleNamespace(instance=provider,definition=SimpleNamespace(model='synthetic')))
@@ -76,24 +76,34 @@ def test_invalid_judge_output_logs_metadata_only(api_client,user_factory,monkeyp
 
 
 def test_judge_parser_exception_has_no_response_excerpt():
-    with pytest.raises(ValueError) as caught:
-        _parse_judge_response('not-json '+OUTPUT+' '+KEY)
-    assert OUTPUT not in str(caught.value) and KEY not in str(caught.value)
+    for raw in ('not-json '+OUTPUT+' '+KEY, json.dumps({'note':OUTPUT})):
+        with pytest.raises(JudgeOutputInvalid) as caught:
+            parse_judge_output(raw,{'P1':'character'})
+        assert OUTPUT not in str(caught.value) and KEY not in str(caught.value)
 
 
 @pytest.mark.django_db
 def test_valid_judge_reasoning_keeps_api_and_persistence(api_client,user_factory,monkeypatch):
-    user=user_factory();card=BaseCardFactory(owner=user)
+    user=user_factory();card=BaseCardFactory(owner=user,quick_labels=[{'id':'q1','content':'冷静'}])
     generation=LlmCallLog.objects.create(user=user,generation_id=uuid.uuid4(),feature='character_generate',model='synthetic',latency_ms=1,status='success')
-    provider=FakeProvider(complete_text=json.dumps({'score':8,'reasoning':OUTPUT}))
+    judged={'items':[{'id':'P1','status':'deviated','quotes':[PROMPT],'note':OUTPUT}],'uncertainties':[{'id':'P1','note':OUTPUT}]}
+    provider=FakeProvider(complete_text=json.dumps(judged,ensure_ascii=False))
     monkeypatch.setattr('evaluation.views.resolve_active_provider',lambda actor:SimpleNamespace(instance=provider,definition=SimpleNamespace(model='synthetic')))
     api_client.force_authenticate(user=user)
     with capture_logger('evaluation.views') as sink:
         response=api_client.post('/api/evaluation/score/',{'generationId':str(generation.generation_id),'characterId':str(card.id),'generatedText':PROMPT},format='json')
-    assert response.status_code==200 and response.data['reasoning']==OUTPUT
+    # reasoning 由服务端按分项结论拼接；模型的说明留在逐条结果里，日志都不含正文和模型输出
+    assert response.status_code==200 and response.data['score']==0
+    assert response.data['reasoning']==saved_reasoning(user)=='总分 0.0；角色言行 0 分（基于 1/1 条），偏离 P1；场景落实未评估；情节目标未评估'
+    item=response.data['item_results'][-1]
+    assert item['note']==OUTPUT and item['quotes'][0]['verified'] is True
     saved=ConsistencyScore.objects.get(user=user)
-    assert saved.judge_reasoning==OUTPUT and saved.generated_text==PROMPT
+    assert saved.generated_text==PROMPT and saved.judge_raw_output==json.dumps(judged,ensure_ascii=False)
     assert OUTPUT not in sink.getvalue() and PROMPT not in sink.getvalue()
+
+
+def saved_reasoning(user):
+    return ConsistencyScore.objects.get(user=user).judge_reasoning
 
 
 def test_gemini_capacity_does_not_echo_untrusted_finish(monkeypatch):
