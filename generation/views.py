@@ -5,7 +5,7 @@ import logging
 from django.http import StreamingHttpResponse
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
-from django.core.cache import cache
+from core.rate_limit import is_rate_limited
 
 from characters.effective_context import build_effective_character_context
 from characters.models import BaseCard, AUMod
@@ -24,12 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def _is_rate_limited(user_id: int, rate: int = 10, period: int = 60) -> bool:
-    key = f'ratelimit:generate:{user_id}'
-    count = cache.get(key, 0)
-    if count >= rate:
-        return True
-    cache.set(key, count + 1, timeout=period)
-    return False
+    return is_rate_limited('generate', user_id, rate, period)
 
 
 def _log_vector_search(

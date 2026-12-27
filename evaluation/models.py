@@ -122,14 +122,31 @@ class ConsistencyScore(models.Model):
 
     def __str__(self):
         char_name = self.character.name if self.character else '已删除角色'
-        return f'{char_name} {self.score}/10 ({self.created_at.date()})'
+        date = self.created_at.date() if self.created_at else '未保存'
+        if self.schema_version is None:
+            return f'{char_name} {self.score}/10 ({date})'
+        total = '—' if self.total_score is None else self.total_score
+        character = '—' if self.score is None else self.score
+        return f'{char_name} 总分 {total} · 角色言行 {character} (v{self.schema_version}, {date})'
 
     @property
-    def final_score(self) -> float:
-        """加权最终分数。有用户评分时优先参考用户判断。"""
-        if self.user_rating is not None:
+    def final_score(self) -> float | None:
+        """加权最终分数，按 EVAL-007 方案 §7.2 的顺序取值；没有可用分数时为 None。
+
+        1. 作者整体分与总分都有：整体分 × 0.7 + 总分 × 0.3；作者打了整体分但没有总分时为 None；
+        2. 旧口径的作者评分与有效的角色分都有：user_rating × 0.7 + score × 0.3；
+        3. 只有模型分：新记录取总分，旧记录取 score；
+        4. 都没有：None。
+        """
+        if self.schema_version is not None and self.overall_user_rating is not None:
+            if self.total_score is None:
+                return None
+            return round(self.overall_user_rating * 0.7 + self.total_score * 0.3, 1)
+        if self.user_rating is not None and self.score is not None:
             return round(self.user_rating * 0.7 + self.score * 0.3, 1)
-        return float(self.score)
+        if self.schema_version is not None:
+            return self.total_score
+        return float(self.score) if self.score is not None else None
 
 
 class EvaluationFeedback(models.Model):

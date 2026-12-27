@@ -320,14 +320,15 @@ def test_bad_candidate_version_never_overwrites_key_or_active_provider(api_clien
 @pytest.mark.django_db
 def test_native_judge_reasoning_and_model_log_keep_existing_meaning(api_client,make_user_with_key,monkeypatch):
     from evaluation.models import ConsistencyScore
-    user=make_user_with_key();card=BaseCardFactory(owner=user);api_client.force_authenticate(user=user)
+    user=make_user_with_key();card=BaseCardFactory(owner=user,quick_labels=[{'id':'q1','content':'冷静'}]);api_client.force_authenticate(user=user)
     generation=LlmCallLog.objects.create(user=user,generation_id=uuid.uuid4(),feature='character_generate',model='historical-generated-model',latency_ms=1,status='success')
-    raw=json.dumps({'score':8,'reasoning':'synthetic judge reasoning'})
+    raw=json.dumps({'items':[{'id':'P1','status':'met','quotes':[],'note':''}],'uncertainties':[]})
     state=native_client(monkeypatch,httpx2,lambda request:httpx2.Response(200,request=request,json=response_payload(raw,usage={'promptTokenCount':10,'candidatesTokenCount':5,'thoughtsTokenCount':7,'totalTokenCount':22})))
     reply=api_client.post('/api/evaluation/score/',{'generationId':str(generation.generation_id),'characterId':str(card.id),'generatedText':'synthetic author text'},format='json')
-    assert reply.status_code==200 and reply.data['reasoning']=='synthetic judge reasoning'
+    assert reply.status_code==200 and reply.data['reasoning']=='总分 10.0；角色言行 10 分（基于 1/1 条）；场景落实未评估；情节目标未评估'
     saved=ConsistencyScore.objects.get(user=user)
-    assert saved.judge_reasoning=='synthetic judge reasoning' and saved.judge_model==MODEL
+    assert saved.judge_reasoning==reply.data['reasoning'] and saved.judge_model==MODEL
+    assert saved.generation_model=='historical-generated-model' and saved.legacy_path=='no_receipt'
     log=LlmCallLog.objects.get(user=user,feature='consistency_check')
     assert log.model==MODEL and (log.prompt_tokens,log.completion_tokens)==(10,5)
     assert len(state.requests)==1 and state.closes==state.clients
