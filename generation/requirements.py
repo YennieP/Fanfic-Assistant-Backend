@@ -379,6 +379,8 @@ def build_scene_requirement_list(scene_input: dict, output_language: str = 'zh')
     return b.build('en' if output_language == 'en' else 'zh', ())
 
 
+_SCENE_LIST_FIELDS = ('characters', 'secondary_characters')
+
 _SCENE_TEXT_LABELS = {
     'location': '地点',
     'characters': '主要在场角色',
@@ -394,7 +396,9 @@ _SCENE_TEXT_LABELS = {
 
 def _add_scene_requirements(b: _Builder, scene_input: dict) -> None:
     def add(field_name: str, dimension: str, value) -> None:
-        if isinstance(value, list):
+        # 只有在场/背景角色是名单，与生成提示词一样拼接；其余字段原样写入，
+        # 客户端传了数组等非字符串值也不报错（与旧提示词一致）。
+        if field_name in _SCENE_LIST_FIELDS:
             text_value = ', '.join(value)
         else:
             text_value = value

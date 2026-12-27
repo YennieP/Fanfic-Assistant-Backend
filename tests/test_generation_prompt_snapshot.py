@@ -194,6 +194,18 @@ SCENES = {
     'required_only': {'location': '雨夜街头', 'intent': '重逢'},
     'unknown_length': {**FULL_SCENE, 'desired_length': 'huge'},
     'short_length': {**FULL_SCENE, 'desired_length': 'short', 'secondary_characters': []},
+    # 复审 F1：单值字段收到非字符串（含数字的数组、对象、数字）时，旧提示词原样写入并照常生成
+    'non_string_scalars': {
+        **FULL_SCENE,
+        'location': [1],
+        'time': {'h': 18},
+        'tone': 5,
+        'perspective': ['第三人称', 2],
+        'scene_role': [None],
+        'target_state': 3.5,
+        'intent': ['写', 1],
+        'scene_restrictions': [1, 2],
+    },
 }
 
 STYLE_FRAGMENTS = {
