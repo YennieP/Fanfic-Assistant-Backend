@@ -23,7 +23,12 @@ from .plan import (
     read_receipt,
     relationship_participants,
 )
-from .prompt import JUDGE_PROMPT_VERSION, build_judge_prompt, judge_max_tokens
+from .prompt import (
+    JUDGE_PROMPT_VERSION,
+    build_judge_prompt,
+    judge_max_tokens,
+    normalize_note_language,
+)
 from .scoring import compose_reasoning, score_evaluation
 
 logger = logging.getLogger(__name__)
@@ -126,6 +131,8 @@ class EvaluateView(APIView):
             return _error(exc.code, exc.detail, exc.status)
 
         new_client = bool(data.get('client_contract'))
+        # 模型写的说明用评估当时的界面语言；旧前端不带这个字段时按中文（UX-012）
+        note_language = normalize_note_language(data.get('note_language'))
         character_judgeable = any(
             item.judge and item.scorable and item.requirement.dimension == DIM_CHARACTER
             for item in plan.items
@@ -141,7 +148,9 @@ class EvaluateView(APIView):
         participants = relationship_participants(
             request.user, list(plan.requirements.relationship_order),
         )
-        system_prompt, user_prompt = build_judge_prompt(plan, participants, generated_text.strip())
+        system_prompt, user_prompt = build_judge_prompt(
+            plan, participants, generated_text.strip(), note_language,
+        )
         options = CompletionOptions(
             response_format='json',
             max_tokens=judge_max_tokens(len(judged)),
@@ -215,7 +224,11 @@ class EvaluateView(APIView):
             uncertainties=scored['uncertainties'],
             total_score=scored['total_score'],
             basis=scored['basis'],
-            reference_status={'warnings': plan.warnings, 'references': references},
+            reference_status={
+                'warnings': plan.warnings,
+                'references': references,
+                'note_language': note_language,
+            },
             excluded_from_calibration=not plan.verified,
             judge_provider=getattr(resolved_provider, 'name', None),
             generation_provider=plan.generation_provider,
@@ -240,6 +253,7 @@ class EvaluateView(APIView):
             'basis': scored['basis'],
             'references': references,
             'warnings': plan.warnings,
+            'note_language': note_language,
         })
 
 
