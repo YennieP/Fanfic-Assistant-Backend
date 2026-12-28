@@ -107,6 +107,8 @@ def _item_entry(planned, answer, invalid: bool, text: str) -> dict:
         'source': requirement.source,
         'field': requirement.field,
         'text': requirement.text,
+        # 这条要求实际读取的取值，前端按界面语言自己写标签（UX-012）；text 仍是中文模板
+        'values': requirement.values,
         'injected': requirement.injected,
         'status': None,
         'quotes': [],

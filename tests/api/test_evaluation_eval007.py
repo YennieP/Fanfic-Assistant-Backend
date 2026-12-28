@@ -164,11 +164,75 @@ def test_verified_evaluation_reads_everything_from_the_receipt(api_client, monke
     assert (saved.schema_version, saved.legacy_path, saved.excluded_from_calibration) == (1, 'none', False)
     assert (saved.generation_provider, saved.judge_provider, saved.judge_model) == ('gemini', 'groq', 'judge-model')
     assert saved.total_score == 7.7 and saved.score == 7
-    assert saved.judge_prompt_version == 'eval007-v1'
+    assert saved.judge_prompt_version == 'eval007-v2'
     assert [r['rid'] for r in saved.requirements][:3] == ['Y1', 'Y2', 'P1']
     assert saved.generation_log.generation_id == uuid.UUID(done['generationId'])
     assert saved.judge_call_log.feature == 'consistency_check'
     assert saved.final_score == 7.7
+
+
+@pytest.mark.django_db
+def test_notes_follow_the_requested_interface_language(api_client, monkeypatch, author):
+    """UX-012：说明跟评估当时的界面语言；提示词里每处要模型写文字的地方都写明语言。"""
+    done = _generate(api_client, monkeypatch, author.character)
+    judge = _use_judge(monkeypatch, JudgeProvider(judge_json(('P1', 'met'))))
+    response = _evaluate(api_client, done, noteLanguage='en')
+
+    assert response.status_code == 200, response.data
+    call = judge.complete_calls[0]
+    assert '用一句英文（English）写原因，不超过 40 个英文单词' in call.system_prompt
+    assert '每条写编号和一句英文（English）原因' in call.system_prompt
+    assert '所有 note 一律用英文（English）写' in call.system_prompt
+    assert '"note":"reason"' in call.system_prompt
+    assert '中文' not in call.system_prompt
+    assert '所有 note 用英文（English）写；quotes 照抄待评文本原文，不翻译。' in call.user_prompt
+    assert response.data['note_language'] == 'en'
+    saved = ConsistencyScore.objects.get(id=response.data['evaluation_id'])
+    assert saved.reference_status['note_language'] == 'en'
+    assert saved.judge_prompt_version == 'eval007-v2'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('extra', [{}, {'noteLanguage': 'fr'}, {'noteLanguage': ['en']}])
+def test_notes_default_to_chinese_without_a_known_interface_language(api_client, monkeypatch, author, extra):
+    """旧前端不带 noteLanguage；不认识的取值也按中文，不报错。"""
+    done = _generate(api_client, monkeypatch, author.character, language='en')
+    judge = _use_judge(monkeypatch, JudgeProvider(judge_json(('P1', 'met'))))
+    response = _evaluate(api_client, done, **extra)
+
+    assert response.status_code == 200, response.data
+    call = judge.complete_calls[0]
+    assert '用一句简体中文写原因，不超过 60 字' in call.system_prompt
+    assert '所有 note 一律用简体中文写' in call.system_prompt
+    assert '"note":"原因"' in call.system_prompt
+    assert 'English' not in call.system_prompt
+    assert '所有 note 用简体中文写' in call.user_prompt
+    assert response.data['note_language'] == 'zh'
+
+
+@pytest.mark.django_db
+def test_item_results_carry_the_requirement_values(api_client, monkeypatch, author):
+    """UX-012：前端按界面语言写标签，需要这条要求读取的原始取值；text 仍是中文模板。"""
+    relationship = Relationship.objects.create(owner=author.user, overall_tone='互相信任')
+    RelationshipMembership.objects.create(
+        relationship=relationship, character=author.character,
+        nicknames_for_others=[{'calls': '林宇', 'as': ['阿宇']}],
+    )
+    RelationshipMembership.objects.create(relationship=relationship, character=author.partner)
+    done = _generate(api_client, monkeypatch, author.character, relationships=[relationship])
+    _use_judge(monkeypatch, JudgeProvider(judge_json(('P1', 'met'))))
+    response = _evaluate(api_client, done)
+
+    entries = {e['rid']: e for e in response.data['item_results'] + response.data['red_lines']}
+    assert (entries['P1']['field'], entries['P1']['values'], entries['P1']['text']) == (
+        'quick_labels', {'content': '冷静'}, '性格标签：冷静',
+    )
+    assert entries['R2']['values'] == {'calls': '林宇', 'as': ['阿宇']}
+    assert entries['F1']['values'] == {'content': '迁怒无辜'}
+    assert entries['S1']['values'] == {'value': '档案室'}
+    assert entries['Y1']['values'] == {'lang': 'zh'}
+    saved = ConsistencyScore.objects.get(id=response.data['evaluation_id'])
+    assert saved.item_results[0]['values'] == entries[saved.item_results[0]['rid']]['values']
 
 
 @pytest.mark.django_db
