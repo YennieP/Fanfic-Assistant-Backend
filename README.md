@@ -76,7 +76,7 @@ Windows：
 | 领域 | 路径 | 说明 |
 |---|---|---|
 | Health | `/health/`, `/health/live/` | 数据库就绪检查与不访问外部依赖的进程存活检查；无需鉴权 |
-| Auth | `/api/auth/register/`, `/api/auth/me/` | 注册与当前用户 |
+| Auth | `/api/auth/register/`, `/api/auth/me/` | 注册与当前用户；`me` 带只读的注册时间 `dateJoined`（首页算“第 N 日”） |
 | JWT | `/api/token/`, `/api/token/refresh/` | 获取与刷新 token |
 | LLM config | `/api/auth/llm-config/`, `/api/auth/llm-config/verify/` | 候选 Key 真实验证后保存、已存 Key 显式验证与当前 provider；响应包含 catalog `enabled` / `disabledReason`，不返回明文 Key |
 | Characters | `/api/characters/` | BaseCard CRUD |
@@ -86,6 +86,7 @@ Windows：
 | Translation | `/api/characters/{canonical_id}/translate/`, `/versions/` | 翻译预览与多语言版本查询；列表条目的 `id` 与来源 `source` 不发给模型，译完按位置原样放回（模型写出的不采用）；源版本不存在返回 404 `character_not_found`，空或非对象翻译结果返回 500 `translation_result_invalid` |
 | Relationships | `/api/relationships/` | 关系实体与 nested memberships；membership PATCH 支持标签、红线、称呼及 `inheritExclude` |
 | Taxonomy | `/api/taxonomy/`, `/api/label-history/` | 双语标签体系与历史 |
+| Activity | `/api/activity/recent/?tz=<IANA 时区>&limit=<1–20>` | 首页起居注（UX-007 H0b）：只读，只返回当前用户的活动记录。`tz` 必填，按它分日，缺少或无法识别返回 400 `invalid_timezone`；`limit` 默认 4，越界返回 400 `invalid_limit`。同一天、同一对象、同一动作合成一行（`latestAt` 取最近一次，`objectName` 取最近一次记下的名字，入库 `count` 相加），按 `latestAt` 倒序；每行带 `date`（该时区的日期）、`action`、`objectType`、`objectId`、`objectExists`（对象现在是否还在）。记录在角色卡与关系的新建 / 修订 / 删除（AU 设定的改动记为修订所属角色卡，参与者改动记为修订关系）、上传文章、入库成功后写入；写记录失败只记日志，不影响原操作 |
 | Generation | `/api/generate/stream/` | SSE 流式生成；可选 `providerOverride` 仅覆盖本次请求 |
 | Evaluation | `/api/evaluation/score/`, `/score/{id}/rate/`, `/score/{id}/overall-rating/`, `/score/{id}/feedback/` | 逐条核对评估（EVAL-007）、人工评分、作者整体分与“判对 / 判错”；显式失败响应使用 `code` / `detail` |
 | Articles | `/api/examples/articles/` | 文章 CRUD、segment，列表 GET 每项带只读 `excerpt`（正文压缩空白后的前 120 字，超出以 `…` 结尾；列表查询只取正文开头 513 字、不取长度，开头空白占满时才为该篇补读全文，不返回 `content`），以及只算正文片段（不含跳过的段）的 `story_count` / `pending_count`（待入库；重新切割后冲突未解决时，未入库的冲突新版也算待入库，与文章页把它单独标为冲突的显示不同），各项计数用关联子查询在同一次查询里算出、文章查询不分组，以及只处理显式片段 ID 的 confirm-selected；创建时缺少角色或正文返回 400 `missing_required_fields` 且不写入。segment 可选 `providerOverride`，会在解析 provider 前忽略纯空白缺口，再先完成、验证全部实质缺口结果并用单个短事务替换旧草稿；任一待替换草稿存在子片段时返回 409 `fragment_state_conflict` 且整次零写入。空正文、无效结果、保存失败分别返回 `article_content_empty`、`segmentation_result_invalid`、`segmentation_save_failed`。confirm-selected 的选择范围、片段状态、标签和 Gemini Key 显式失败分别返回 `fragment_selection_invalid`、`fragment_state_conflict`、`fragment_tags_invalid`、`no_api_key`；embedding 返回后仅在片段未变化时确认，并发冲突计入既有部分失败汇总 |
