@@ -38,7 +38,8 @@ def _parse_timezone(raw):
         return None
     try:
         return ZoneInfo(raw)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # tzdata 的目录名（如 America）会抛 IsADirectoryError，同样按无法识别处理。
         return None
 
 

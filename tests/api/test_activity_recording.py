@@ -294,3 +294,29 @@ def test_record_rejects_invalid_values(action, object_type, count):
     with pytest.raises(ValueError):
         record(user, action, object_type, uuid.uuid4(), '名字', count=count)
     assert ActivityRecord.objects.count() == 0
+
+
+# ── 取不到关系名时跳过记录，保存仍然成功（复审 N4） ───────────────────────
+
+@pytest.mark.django_db
+def test_relationship_name_failure_skips_record_but_keeps_save(api_client, author, monkeypatch, caplog):
+    first = BaseCardFactory(owner=author, name='沈知遥')
+    second = BaseCardFactory(owner=author, name='陆衡')
+    rel = Relationship.objects.create(owner=author, overall_tone='旧识')
+    rel.memberships.create(character=first)
+    rel.memberships.create(character=second)
+
+    def broken_names(relationship):
+        raise RuntimeError('membership query failed')
+
+    monkeypatch.setattr('activity.recording._participant_names', broken_names)
+    with caplog.at_level(logging.ERROR, logger='activity.recording'):
+        response = api_client.patch(f'/api/relationships/{rel.id}/', {'overallTone': '宿敌'}, format='json')
+        deleted = api_client.delete(f'/api/relationships/{rel.id}/')
+
+    assert response.status_code == 200
+    assert deleted.status_code == 204
+    assert not Relationship.objects.filter(pk=rel.id).exists()
+    assert ActivityRecord.objects.count() == 0
+    assert 'activity relationship name failed' in caplog.text
+    assert 'activity record skipped without a name action=update object_type=relationship' in caplog.text

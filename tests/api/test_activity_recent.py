@@ -47,7 +47,9 @@ def test_requires_login(api_client):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('tz', [None, '', 'Mars/Olympus', '../etc/passwd', 'x' * 65])
+@pytest.mark.parametrize(
+    'tz', [None, '', 'Mars/Olympus', '../etc/passwd', 'x' * 65, 'America', 'Asia', 'Etc', 'US'],
+)
 def test_rejects_missing_or_unknown_timezone(api_client, author, tz):
     params = {} if tz is None else {'tz': tz}
     response = api_client.get(URL, params)

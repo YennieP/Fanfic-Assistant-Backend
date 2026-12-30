@@ -28,22 +28,44 @@ def clip_name(name):
     return name[: NAME_MAX - 1] + '…'
 
 
-def relationship_name(relationship):
-    """关系没有名称字段（REL-006 未落地），按参与者加入顺序用“ × ”连接。"""
-    names = relationship.memberships.order_by('created_at', 'id').values_list(
-        'character__name', flat=True
+def _participant_names(relationship):
+    return list(
+        relationship.memberships.order_by('created_at', 'id').values_list(
+            'character__name', flat=True
+        )
     )
-    return ' × '.join(names)
+
+
+def relationship_name(relationship):
+    """关系没有名称字段（REL-006 未落地），按参与者加入顺序用“ × ”连接。
+
+    读不出参与者时返回 None，record() 随之跳过这一条，不让已成功的保存变成 500。
+    """
+    try:
+        with transaction.atomic():
+            return ' × '.join(_participant_names(relationship))
+    except Exception:
+        logger.exception('activity relationship name failed')
+        return None
 
 
 def record(user, action, object_type, object_id, object_name, count=None):
-    """写一条活动记录；返回记录，失败时返回 None。"""
+    """写一条活动记录；返回记录，失败时返回 None。
+
+    object_name 为 None 表示调用方没能取到名字，这一条跳过。
+    """
     if action not in _ACTIONS:
         raise ValueError(f'unknown activity action: {action!r}')
     if object_type not in _OBJECT_TYPES:
         raise ValueError(f'unknown activity object type: {object_type!r}')
     if count is not None and (action != ActivityRecord.Action.INGEST or count < 0):
         raise ValueError('count is only for ingest and must not be negative')
+    if object_name is None:
+        logger.error(
+            'activity record skipped without a name action=%s object_type=%s',
+            action, object_type,
+        )
+        return None
     try:
         with transaction.atomic():
             return ActivityRecord.objects.create(
