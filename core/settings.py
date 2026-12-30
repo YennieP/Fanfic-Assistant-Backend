@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     'generation',
     'evaluation',
     'examples',
+    'activity', # 首页起居注的活动记录
 ]
 
 MIDDLEWARE = [
