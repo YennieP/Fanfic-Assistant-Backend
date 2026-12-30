@@ -17,6 +17,11 @@ from .serializers import (
 )
 from rest_framework.views import APIView
 from core.taxonomy import get_taxonomy
+from activity.models import ActivityRecord
+from activity.recording import record, relationship_name
+
+Action = ActivityRecord.Action
+ObjectType = ActivityRecord.ObjectType
 
 
 class BaseCardViewSet(viewsets.ModelViewSet):
@@ -49,7 +54,17 @@ class BaseCardViewSet(viewsets.ModelViewSet):
             except (ValueError, AttributeError):
                 pass  # 无效 UUID，让 model default 生成新的
 
-        serializer.save(**kwargs)
+        card = serializer.save(**kwargs)
+        record(self.request.user, Action.CREATE, ObjectType.CHARACTER, card.id, card.name)
+
+    def perform_update(self, serializer):
+        card = serializer.save()
+        record(self.request.user, Action.UPDATE, ObjectType.CHARACTER, card.id, card.name)
+
+    def perform_destroy(self, instance):
+        card_id, name = instance.id, instance.name
+        instance.delete()
+        record(self.request.user, Action.DELETE, ObjectType.CHARACTER, card_id, name)
 
 
 class AUModViewSet(viewsets.ModelViewSet):
@@ -68,6 +83,20 @@ class AUModViewSet(viewsets.ModelViewSet):
             owner=self.request.user
         )
         serializer.save(character=character)
+        self._record_card_update(character)
+
+    # AU 设定的改动记为修订所属角色卡（产品所有者 2026-12-30 决定）。
+    def perform_update(self, serializer):
+        mod = serializer.save()
+        self._record_card_update(mod.character)
+
+    def perform_destroy(self, instance):
+        character = instance.character
+        instance.delete()
+        self._record_card_update(character)
+
+    def _record_card_update(self, character):
+        record(self.request.user, Action.UPDATE, ObjectType.CHARACTER, character.id, character.name)
 
 
 class RelationshipViewSet(viewsets.ModelViewSet):
@@ -88,7 +117,22 @@ class RelationshipViewSet(viewsets.ModelViewSet):
         ).prefetch_related('memberships__character')
 
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        relationship = serializer.save(owner=self.request.user)
+        self._record(Action.CREATE, relationship)
+
+    def perform_update(self, serializer):
+        self._record(Action.UPDATE, serializer.save())
+
+    def perform_destroy(self, instance):
+        rel_id, name = instance.id, relationship_name(instance)
+        instance.delete()
+        record(self.request.user, Action.DELETE, ObjectType.RELATIONSHIP, rel_id, name)
+
+    def _record(self, action, relationship):
+        record(
+            self.request.user, action, ObjectType.RELATIONSHIP,
+            relationship.id, relationship_name(relationship),
+        )
 
 
 class RelationshipMembershipViewSet(viewsets.ModelViewSet):
@@ -109,6 +153,15 @@ class RelationshipMembershipViewSet(viewsets.ModelViewSet):
             relationship__owner=self.request.user,
             relationship_id=self.kwargs['relationship_pk']
         ).select_related('character')
+
+    # 参与者的称呼、标签、红线改动记为修订这段关系。
+    def perform_update(self, serializer):
+        membership = serializer.save()
+        relationship = membership.relationship
+        record(
+            self.request.user, Action.UPDATE, ObjectType.RELATIONSHIP,
+            relationship.id, relationship_name(relationship),
+        )
 
 
 @api_view(['GET'])

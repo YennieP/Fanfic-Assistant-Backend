@@ -8,6 +8,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import permissions
 
+from activity.models import ActivityRecord
+from activity.recording import record
 from characters.models import BaseCard
 from users.encryption import decrypt_key
 from .models import Article, Fragment
@@ -268,6 +270,10 @@ class ArticleListView(APIView):
             character=character,
             title=title or '未命名文章',
             content=content,
+        )
+        record(
+            request.user, ActivityRecord.Action.UPLOAD,
+            ActivityRecord.ObjectType.ARTICLE, article.id, article.title,
         )
         return Response(ArticleSerializer(article).data, status=201)
 
@@ -540,6 +546,12 @@ class ArticleConfirmSelectedView(APIView):
                 )
                 error_ids.append(str(fragment.id))
 
+        if confirmed_ids:
+            record(
+                request.user, ActivityRecord.Action.INGEST,
+                ActivityRecord.ObjectType.ARTICLE, article.id, article.title,
+                count=len(confirmed_ids),
+            )
         return Response({
             'confirmed': len(confirmed_ids),
             'errors': len(error_ids),
@@ -1028,4 +1040,10 @@ class FragmentConfirmView(APIView):
                 status=409,
             )
 
+        article = fragment.article
+        record(
+            request.user, ActivityRecord.Action.INGEST,
+            ActivityRecord.ObjectType.ARTICLE, article.id, article.title,
+            count=1,
+        )
         return Response(FragmentSerializer(fragment).data)

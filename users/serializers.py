@@ -15,7 +15,8 @@ def _provider_capabilities(provider_name):
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ['id', 'username', 'email']
+        fields = ['id', 'username', 'email', 'date_joined']
+        read_only_fields = ['date_joined']
 
 
 class RegisterSerializer(serializers.ModelSerializer):
